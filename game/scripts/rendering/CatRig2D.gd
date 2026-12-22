@@ -1,0 +1,2428 @@
+class_name CatRig2D
+extends Node2D
+
+## v0.7.0 Mochi-Chibi Hand-Illustrated 2D Articulated Cat Rig
+## Key upgrades inspired by VPet, Shimeji-ee, KuroCat & Neko Atsume (100% original .ocskin pipeline):
+## - True 3/4 Perspective 4-Leg Separation (-23, -10, +9, +21 with 5px ground-plane depth & 16% far-leg shading)
+##   so ALL FOUR LEGS are unmistakably visible in every walking, running, sitting, eating, & stretching frame!
+## - Keyframed Contact -> Down -> Passing -> Up feline gait cycle + head stabilization (eliminates robotic bobbing)
+## - Vertical Wall/Window & Cat-Tree Climbing pose (clinging vertically with alternating scrambling paws!)
+## - Rich VPet-style micro-animations & 16 expressions: head_pat bliss, belly_roll with 4 waving toe-bean paws,
+##   chin_scratch, yawn (wide pink mouth + tongue), sneeze, blep (:p), hind-leg ear scratch, chase_tail spin,
+##   upright scratching, litter digging, bowl munching, fish-tank tapping, yarn batting, box peeking & typing desk!
+
+const COAT_SHADER: Shader = preload("res://shaders/cat_coat.gdshader")
+const BASE_VISUAL_SCALE := CatConfig.BASE_VISUAL_SCALE
+
+var cat_id: String = ""
+var skin_dict: Dictionary = {}
+var current_state: String = "idle"
+var visual_pose: String = "sit"
+var facing_right: bool = true
+var accessories: Array = []
+var bubble_text: String = ""
+var lifecycle_scale: float = 1.0
+var is_sick: bool = false
+var is_hungry: bool = false
+var is_hovered: bool = false
+var hover_duration: float = 0.0
+var cat_snapshot: Dictionary = {}
+var is_traveling: bool = false
+
+var _time: float = 0.0
+var _pos_prev: Vector2 = Vector2.ZERO
+var _velocity: Vector2 = Vector2.ZERO
+var _facing_scale: float = 1.0
+var _visual_facing_sign: float = 1.0
+var _prev_facing_right: bool = true
+var _turn_timer: float = 0.0
+var _turn_switched: bool = true
+var _squash: Vector2 = Vector2.ONE
+var _squash_vel: Vector2 = Vector2.ZERO
+var _head_rot: float = 0.0
+var _ear_l_twitch: float = 0.0
+var _ear_r_twitch: float = 0.0
+var _next_ear_twitch: float = 2.4
+var _blink_timer: float = 2.6
+var _blink_amt: float = 0.0
+var _gait_phase: float = 0.0
+var _tail_pts: PackedVector2Array = PackedVector2Array()
+var _tail_vels: Array[Vector2] = []
+var _bubble_scale: float = 0.0
+var _hover_card_alpha: float = 0.0
+var _paw_l_press: float = 0.0
+var _paw_r_press: float = 0.0
+var _pupil_offset: Vector2 = Vector2.ZERO
+var _head_look_25d: Vector2 = Vector2.ZERO
+var _ear_mood: float = 0.0 # 0=alert, 1=airplane/flattened, -0.4=relaxed
+var _pose_elapsed: float = 0.0
+var _last_torso_pose: String = ""
+var _smoothed_ax: float = 0.0
+var _body_profile: Dictionary = {}
+var _last_bcs_key: String = ""
+# Modular Character Engine Subsystems (Spec Sections 3, 4, 7, 8 & 10 + v7.0 Feline Science)
+var _gait_ctrl := CatGaitController.new()
+var _transition_ctrl := CatTransitionController.new()
+var _limb_blender := CatLimbBlender.new()
+var _facial_layer := CatFacialLayer.new()
+var _affect_state: Dictionary = {}
+var debug_motion_overlay: bool = false
+var _debug_leg_chains: Array = [[], [], [], []]
+var _debug_leg_stance: Array[bool] = [true, true, true, true]
+var _tail_chase_state: Dictionary = {}
+# v5.0 Hildebrand Distance-Coupled 4-Beat Feline Gait & Living Micro-Behavior state
+var _stride_dist: float = 0.0
+var _walk_blend: float = 0.0
+var _gait_mode: String = "walk"
+var _slow_blink_timer: float = 0.0
+var _slow_blink_cd: float = 3.5
+var _radar_ear_bias: float = 0.0
+var _purr_amp: float = 0.0
+# Legacy world-space buffers kept for transition smoothing
+var _foot_wx: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _foot_sx: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _foot_tx: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _foot_t: Array[float] = [1.0, 1.0, 1.0, 1.0]
+var _foot_stepping: Array[bool] = [false, false, false, false]
+var _foot_initialized: bool = false
+var _rng := RandomNumberGenerator.new()
+
+var _shadow_node: Node2D
+var _body_pivot: Node2D
+var _back_acc_node: Node2D
+var _tail_outline: Line2D
+var _tail_fill: Line2D
+var _tail_art_node: Node2D
+var _far_limbs_node: Node2D
+var _torso_outline: Line2D
+var _torso_poly: Polygon2D
+var _torso_art_node: Node2D
+var _near_limbs_node: Node2D
+var _head_pivot: Node2D
+var _head_outline: Line2D
+var _head_poly: Polygon2D
+var _head_art_node: Node2D
+var _face_node: Node2D
+var _head_deco_sprite: Sprite2D
+var _head_deco_base_pos: Vector2 = Vector2(0.0, -43.0)
+var _head_deco_float_amp: float = 0.0
+var _prop_fg_node: Node2D
+var _desk_node: Node2D
+var _overlay_node: Node2D
+
+var _mat_torso: ShaderMaterial
+var _mat_head: ShaderMaterial
+
+func _ready() -> void:
+	_rng.randomize()
+	_init_tail_chain()
+	_build_rig()
+
+func _init_tail_chain() -> void:
+	_tail_pts.resize(7)
+	_tail_vels.clear()
+	for i in range(7):
+		_tail_pts[i] = Vector2(-24.0 - i * 5.2, -24.0 - i * 3.8)
+		_tail_vels.append(Vector2.ZERO)
+
+func _build_rig() -> void:
+	_mat_torso = ShaderMaterial.new()
+	_mat_torso.shader = COAT_SHADER
+	_mat_torso.set_shader_parameter("part_kind", 0)
+
+	_mat_head = ShaderMaterial.new()
+	_mat_head.shader = COAT_SHADER
+	_mat_head.set_shader_parameter("part_kind", 1)
+
+	_shadow_node = _DrawProxy.new(Callable(self, "_draw_shadow"))
+	add_child(_shadow_node)
+
+	_body_pivot = Node2D.new()
+	add_child(_body_pivot)
+
+	_back_acc_node = _DrawProxy.new(Callable(self, "_draw_back_accessories"))
+	_body_pivot.add_child(_back_acc_node)
+
+	var tail_curve := Curve.new()
+	tail_curve.add_point(Vector2(0.0, 0.72))
+	tail_curve.add_point(Vector2(0.55, 1.0))
+	tail_curve.add_point(Vector2(0.88, 1.05))
+	tail_curve.add_point(Vector2(1.0, 0.65))
+
+	_tail_outline = Line2D.new()
+	_tail_outline.width_curve = tail_curve
+	_tail_outline.joint_mode = Line2D.LINE_JOINT_ROUND
+	_tail_outline.begin_cap_mode = Line2D.LINE_CAP_ROUND
+	_tail_outline.end_cap_mode = Line2D.LINE_CAP_ROUND
+	_tail_outline.antialiased = true
+	_body_pivot.add_child(_tail_outline)
+
+	_tail_fill = Line2D.new()
+	_tail_fill.width_curve = tail_curve
+	_tail_fill.joint_mode = Line2D.LINE_JOINT_ROUND
+	_tail_fill.begin_cap_mode = Line2D.LINE_CAP_ROUND
+	_tail_fill.end_cap_mode = Line2D.LINE_CAP_ROUND
+	_tail_fill.antialiased = true
+	_body_pivot.add_child(_tail_fill)
+
+	_tail_art_node = _DrawProxy.new(Callable(self, "_draw_tail_art"))
+	_body_pivot.add_child(_tail_art_node)
+
+	_far_limbs_node = _DrawProxy.new(Callable(self, "_draw_far_limbs"))
+	_body_pivot.add_child(_far_limbs_node)
+
+	_torso_outline = Line2D.new()
+	_torso_outline.closed = true
+	_torso_outline.width = 1.6
+	_torso_outline.joint_mode = Line2D.LINE_JOINT_ROUND
+	_torso_outline.antialiased = true
+	_body_pivot.add_child(_torso_outline)
+
+	_torso_poly = Polygon2D.new()
+	_torso_poly.material = _mat_torso
+	_torso_poly.antialiased = true
+	_body_pivot.add_child(_torso_poly)
+
+	_torso_art_node = _DrawProxy.new(Callable(self, "_draw_torso_art"))
+	_body_pivot.add_child(_torso_art_node)
+
+	_near_limbs_node = _DrawProxy.new(Callable(self, "_draw_near_limbs_and_chest"))
+	_body_pivot.add_child(_near_limbs_node)
+
+	_head_pivot = Node2D.new()
+	_head_pivot.position = Vector2(8, -58)
+	_body_pivot.add_child(_head_pivot)
+
+	_head_outline = Line2D.new()
+	_head_outline.closed = true
+	_head_outline.width = 1.6
+	_head_outline.joint_mode = Line2D.LINE_JOINT_ROUND
+	_head_outline.antialiased = true
+	_head_pivot.add_child(_head_outline)
+
+	_head_poly = Polygon2D.new()
+	_head_poly.material = _mat_head
+	_head_poly.antialiased = true
+	_head_pivot.add_child(_head_poly)
+
+	_head_art_node = _DrawProxy.new(Callable(self, "_draw_head_art"))
+	_head_pivot.add_child(_head_art_node)
+
+	_face_node = _DrawProxy.new(Callable(self, "_draw_face_and_headgear"))
+	_head_pivot.add_child(_face_node)
+
+	_head_deco_sprite = Sprite2D.new()
+	_head_deco_sprite.visible = false
+	_head_deco_sprite.centered = true
+	_head_pivot.add_child(_head_deco_sprite)
+
+	_prop_fg_node = _DrawProxy.new(Callable(self, "_draw_eating_dish_prop"))
+	_body_pivot.add_child(_prop_fg_node)
+
+	_desk_node = _DrawProxy.new(Callable(self, "_draw_typing_desk"))
+	_desk_node.visible = false
+	add_child(_desk_node)
+
+	_overlay_node = _DrawProxy.new(Callable(self, "_draw_screen_overlay"))
+	add_child(_overlay_node)
+
+	_rebuild_head_mesh()
+	_rebuild_torso_mesh("sit")
+
+func apply_skin(skin: Dictionary) -> void:
+	if skin.is_empty():
+		return
+	skin_dict = skin
+	var coat: Dictionary = skin.get("coat", {})
+	var pat_idx := SkinSpec.VALID_PATTERNS.find(str(coat.get("pattern_type", "solid")))
+	if pat_idx < 0:
+		pat_idx = 0
+
+	var c_base := Color(str(coat.get("base_color", "#F59E42")))
+	var c_shade := Color(str(coat.get("body_shade_color", ""))) if coat.has("body_shade_color") else c_base.darkened(0.16)
+	var c_belly := Color(str(coat.get("belly_color", "#FFF6EB")))
+	var c_pri := Color(str(coat.get("pattern_primary_color", "#C45D14")))
+	var c_sec := Color(str(coat.get("pattern_secondary_color", "#FFFFFF")))
+	var c_out := _warm_outline_color()
+
+	for mat in [_mat_torso, _mat_head]:
+		mat.set_shader_parameter("base_color", c_base)
+		mat.set_shader_parameter("shade_color", c_shade)
+		mat.set_shader_parameter("belly_color", c_belly)
+		mat.set_shader_parameter("pattern_primary", c_pri)
+		mat.set_shader_parameter("pattern_secondary", c_sec)
+		mat.set_shader_parameter("pattern_type", pat_idx)
+		mat.set_shader_parameter("pattern_scale", float(coat.get("pattern_scale", 1.0)))
+		mat.set_shader_parameter("pattern_seed", float(coat.get("pattern_seed", 1.0)))
+
+	_torso_outline.default_color = c_out
+	_head_outline.default_color = c_out
+	_tail_outline.default_color = c_out
+	var is_cyber_skin := str(skin.get("art_overlay", "")) == "cyber_egyptian"
+	_torso_outline.width = 1.1 if is_cyber_skin else 2.2
+	_head_outline.width = 1.1 if is_cyber_skin else 2.2
+	var pat_name := str(coat.get("pattern_type", "solid"))
+	_tail_fill.default_color = c_pri if pat_name == "siamese" else c_base
+
+	# Optional floating head-top decoration sprite (e.g. Kael's Holographic Cyber Pyramid!)
+	var deco: Dictionary = skin.get("head_decoration", {})
+	if not deco.is_empty() and not str(deco.get("texture", "")).is_empty():
+		var tex_path := str(deco["texture"])
+		var tex: Texture2D = load(tex_path)
+		if tex != null:
+			_head_deco_sprite.texture = tex
+			var sc := float(deco.get("scale", 0.088))
+			_head_deco_sprite.scale = Vector2(sc, sc)
+			_head_deco_base_pos = Vector2(float(deco.get("offset_x", 0.0)), float(deco.get("offset_y", -43.0)))
+			_head_deco_float_amp = float(deco.get("float_amp", 2.4))
+			_head_deco_sprite.position = _head_deco_base_pos
+			_head_deco_sprite.visible = true
+		else:
+			_head_deco_sprite.visible = false
+	else:
+		_head_deco_sprite.visible = false
+
+	_body_profile = SkinSpec.resolve_body_profile(skin_dict, float(cat_snapshot.get("body_condition", 5.0)), str(cat_snapshot.get("body_type_override", "auto")))
+	_rebuild_head_mesh()
+	_rebuild_torso_mesh(_torso_pose_for(visual_pose))
+	for dn in [_shadow_node, _back_acc_node, _tail_art_node, _far_limbs_node, _torso_art_node, _near_limbs_node, _head_art_node, _face_node, _prop_fg_node, _desk_node, _overlay_node]:
+		if dn != null:
+			dn.queue_redraw()
+
+func _warm_outline_color() -> Color:
+	var coat: Dictionary = skin_dict.get("coat", {})
+	var raw := Color(str(coat.get("outline_color", "#3A2B2C")))
+	if bool(coat.get("preserve_outline", false)) or raw.a < 0.99:
+		return raw
+	return raw.lerp(Color("#362628"), 0.22)
+
+func _paw_fill_color() -> Color:
+	var coat: Dictionary = skin_dict.get("coat", {})
+	if coat.has("paw_color"):
+		return Color(str(coat["paw_color"]))
+	return _coat_color("base_color", "#F59E42")
+
+func _coat_color(key: String, fallback: String) -> Color:
+	return Color(str(skin_dict.get("coat", {}).get(key, fallback)))
+
+## Determines which anatomical zone the user clicked/petted (VPet-inspired!)
+func hit_zone_for_point(world_pos: Vector2) -> String:
+	var local := (world_pos - position) / maxf(0.1, lifecycle_scale)
+	var lx := local.x * signf(_facing_scale)
+	var ly := local.y
+	if visual_pose == "typing_desk":
+		return "head"
+	# Tail zone (behind rump)
+	if lx < -22.0 and ly > -46.0:
+		return "tail"
+	# Head & Chin zones relative to head_pivot
+	var hp := _head_pivot.position
+	if Vector2(lx - hp.x, ly - hp.y).length() < 30.0:
+		if ly > hp.y + 11.0:
+			return "chin"
+		return "head"
+	# Lower chest / belly zone
+	return "belly"
+
+func _rebuild_head_mesh() -> void:
+	var sil: Dictionary = skin_dict.get("silhouette", {})
+	var chub := clampf(float(sil.get("body_chubbiness", 1.0)), 0.85, 1.25)
+	var cheek := clampf(float(sil.get("cheek_fullness", 1.0)), 0.82, 1.2)
+	var hscale := clampf(float(sil.get("head_scale", 1.0)), 0.88, 1.15)
+	var ear_sz := clampf(float(sil.get("ear_size", 1.0)), 0.85, 1.38)
+	var ear_pt := clampf(float(sil.get("ear_pointiness", 1.0)), 0.85, 1.45)
+	var ear_style := str(sil.get("ear_style", "pointed"))
+	# Harmonized proportions (v4.0): refined sleek head (width 46px vs torso 52-64px -> ZERO bobblehead!)
+	var cw := (0.98 + (chub - 1.0) * 0.22) * cheek * hscale * 0.84
+	var hs := hscale * 0.85
+
+	var pts: Array[Vector2] = [
+		Vector2(-8.2 * hs, -18.2 * hs),
+		Vector2(0.0, -19.2 * hs),
+		Vector2(8.2 * hs, -18.2 * hs)
+	]
+
+	var etip_y := (-18.5 - 12.2 * ear_sz * (0.88 + 0.12 * ear_pt)) * 0.85
+	var emid_y := (-18.0 - 5.2 * ear_sz) * 0.85
+	var etip_x := 18.8 * hs
+	var eout_x := 23.6 * hs
+
+	if ear_style == "folded":
+		pts.append_array([Vector2(15.5 * hs, -19.5 * hs), Vector2(24.5 * hs, -13.0 * hs), Vector2(24.0 * hs, -7.2 * hs)])
+	elif ear_style == "rounded":
+		pts.append_array([Vector2(11.8 * hs, emid_y), Vector2(etip_x, etip_y + 2.4), Vector2(eout_x, -17.5 * hs), Vector2(25.2 * hs, -8.0 * hs)])
+	else:
+		pts.append_array([Vector2(11.2 * hs, emid_y), Vector2(etip_x, etip_y), Vector2(eout_x, -16.8 * hs), Vector2(25.2 * hs, -7.6 * hs)])
+
+	pts.append_array([
+		Vector2(28.0 * cw, 2.2 * hs),
+		Vector2(25.8 * cw, 11.2 * hs),
+		Vector2(18.5 * cw, 17.2 * hs),
+		Vector2(9.2 * cw, 19.6 * hs),
+		Vector2(0.0, 20.2 * hs),
+		Vector2(-9.2 * cw, 19.6 * hs),
+		Vector2(-18.5 * cw, 17.2 * hs),
+		Vector2(-25.8 * cw, 11.2 * hs),
+		Vector2(-28.0 * cw, 2.2 * hs)
+	])
+
+	if ear_style == "folded":
+		pts.append_array([Vector2(-24.0 * hs, -7.2 * hs), Vector2(-24.5 * hs, -13.0 * hs), Vector2(-15.5 * hs, -19.5 * hs)])
+	elif ear_style == "rounded":
+		pts.append_array([Vector2(-25.2 * hs, -8.0 * hs), Vector2(-eout_x, -17.5 * hs), Vector2(-etip_x, etip_y + 2.4), Vector2(-11.8 * hs, emid_y)])
+	else:
+		pts.append_array([Vector2(-25.2 * hs, -7.6 * hs), Vector2(-eout_x, -16.8 * hs), Vector2(-etip_x, etip_y), Vector2(-11.2 * hs, emid_y)])
+
+	var smooth := _catmull_rom_closed(pts, 4)
+	_head_poly.polygon = smooth
+	_head_poly.uv = _compute_bounds_uv(smooth)
+	_head_outline.points = smooth
+
+func _torso_pose_for(vpose: String) -> String:
+	match vpose:
+		"walk", "run", "zoomies", "chase_mouse", "celebrate_catch", "falling":
+			return "walk"
+		"chase_tail":
+			return "chase_tail_c"
+		"sun_sprawl":
+			return "sun_sprawl"
+		"climb_wall", "climb_tree":
+			return "climb_vertical"
+		"belly_roll", "belly_bask", "bunny_kick":
+			# Multi-Stage Real-Cat Roll-Over (Spec Section 5.4): first side-lie (0..0.55s), then smoothly roll belly-up!
+			return "sun_sprawl" if (vpose == "belly_bask" and _pose_elapsed < 0.55) else "belly_up"
+		"scratch_post":
+			return "upright_scratch"
+		"eat", "drink_water":
+			return "eat_lean"
+		"use_litter":
+			return "litter_crouch"
+		"loaf", "ride_vacuum":
+			return "loaf"
+		"sleep", "cuddle_nap":
+			return "sleep"
+		"stretch":
+			return "stretch"
+		"stalk_mouse", "pounce_prep":
+			return "stalk"
+		"picked_up":
+			return "picked_up"
+		"scared_hide":
+			return "scared"
+		"play_box":
+			return "box"
+		"typing_desk":
+			return "typing"
+		_:
+			return "sit"
+
+func _rebuild_torso_mesh(tp: String) -> void:
+	_last_torso_pose = tp
+	var sil: Dictionary = skin_dict.get("silhouette", {})
+	var chub := clampf(float(sil.get("body_chubbiness", 1.0)), 0.85, 1.25)
+	if _body_profile.is_empty():
+		_body_profile = SkinSpec.resolve_body_profile(skin_dict, 5.0, "auto")
+	var tlen: float = float(_body_profile.get("torso_len", 1.0))
+	var nlen: float = float(_body_profile.get("neck_len", 1.0))
+	var wtuck: float = float(_body_profile.get("waist_tuck", 1.0))
+	var llen: float = float(_body_profile.get("leg_len", 1.0))
+	var pouch: float = float(_body_profile.get("belly_pouch", 1.0))
+	var sit_w: float = float(_body_profile.get("sit_slender", 1.0))
+	var pts: Array[Vector2] = []
+
+	match tp:
+		"sit", "typing":
+			# v6.0 True Bastet / Real-Cat Tapered Pear Silhouette (slender neck -> sloping shoulders -> full rounded haunches!)
+			var top_y := -56.0 - (nlen - 1.0) * 14.0
+			pts = [
+				Vector2(12.2 * sit_w, top_y),
+				Vector2(18.8 * sit_w, -42.0),
+				Vector2(24.0 * sit_w, -22.0),
+				Vector2(20.5 * sit_w, -5.0),
+				Vector2(0.0, -2.5),
+				Vector2(-22.5 * sit_w, -5.0),
+				Vector2(-26.5 * sit_w, -21.0),
+				Vector2(-19.5 * sit_w, -42.0),
+				Vector2(-12.2 * sit_w, top_y)
+			]
+		"sun_sprawl":
+			# Cozy relaxed side-lying basking sprawl ("侧躺摊大饼晒太阳")
+			pts = [
+				Vector2(-35.0 * tlen, -14.0), Vector2(-18.0 * tlen, -23.5 * pouch), Vector2(10.0 * tlen, -23.0 * pouch),
+				Vector2(29.0 * tlen, -15.0), Vector2(27.0 * tlen, -3.5), Vector2(0.0, -2.0), Vector2(-33.0 * tlen, -3.5)
+			]
+		"chase_tail_c":
+			# Playful curled C-crouch swatting own tail (ZERO weird left-right flipping!)
+			pts = [
+				Vector2(-26.0, -34.0), Vector2(-8.0, -45.0 * chub), Vector2(14.0, -41.0),
+				Vector2(24.0, -27.0), Vector2(16.0, -15.0), Vector2(-12.0, -15.0), Vector2(-27.0, -22.0)
+			]
+		"climb_vertical":
+			pts = [
+				Vector2(-2.0, -60.0), Vector2(13.5, -56.0), Vector2(14.5, -36.0),
+				Vector2(12.0, -17.0), Vector2(4.0, -6.0), Vector2(-11.5, -9.0),
+				Vector2(-18.0 * chub, -26.0), Vector2(-16.5 * chub, -46.0)
+			]
+		"belly_up":
+			# Elongated cozy belly-up lounging sprawl ("四脚朝天仰躺露肚皮")
+			pts = [
+				Vector2(-32.0 * tlen, -14.0), Vector2(-18.0 * tlen, -25.5 * pouch), Vector2(16.0 * tlen, -26.0 * pouch),
+				Vector2(30.0 * tlen, -15.0), Vector2(27.0 * tlen, -3.5), Vector2(0.0, -2.0), Vector2(-29.0 * tlen, -3.5)
+			]
+		"upright_scratch":
+			pts = [
+				Vector2(2.0, -66.0), Vector2(16.0, -58.0), Vector2(20.5 * chub, -36.0),
+				Vector2(19.5 * chub, -18.0), Vector2(10.0 * chub, -8.0), Vector2(-13.0 * chub, -10.0),
+				Vector2(-21.5 * chub, -26.0), Vector2(-15.0 * chub, -48.0), Vector2(-6.0, -62.0)
+			]
+		"walk":
+			# v6.0 True Anatomical Feline S-Curve Torso (sculpted neck root -> withers -> supple back -> rounded croup -> tucked waist / primordial pouch -> proud chest!)
+			var hx := 35.5 * tlen
+			var leg_lift := (llen - 1.0) * 14.0
+			var back_mid := -51.5 - leg_lift - (pouch - 1.0) * 3.0
+			var croup_y := -52.5 - leg_lift
+			var withers_y := -53.0 - leg_lift
+			var neck_y := -55.5 - leg_lift - (nlen - 1.0) * 8.0
+			var chest_bot := -27.5 - leg_lift + (pouch - 1.0) * 3.2
+			var waist_y := -25.8 - leg_lift - (wtuck - 0.85) * 4.5 + (pouch - 1.0) * 4.2
+			var haunch_bot := -27.5 - leg_lift + (pouch - 1.0) * 2.5
+			pts = [
+				Vector2(-hx * 0.92, croup_y + 7.5),                     # Upper rump / tail base
+				Vector2(-hx * 0.48, croup_y),                           # Rounded muscular croup
+				Vector2(hx * 0.02, back_mid + 1.5),                     # Supple dipped mid-spine
+				Vector2(hx * 0.46, withers_y),                          # Proud feline shoulder withers
+				Vector2(hx * 0.78, neck_y + 1.5),                       # Sculpted rising neck crest
+				Vector2(hx * 0.94, lerpf(neck_y, chest_bot, 0.46)),     # Smooth throat / upper chest curve
+				Vector2(hx * 0.90, chest_bot - 5.5),                    # Proud rounded lower chest (NEVER spikes downward!)
+				Vector2(hx * 0.56, chest_bot),                          # Ribcage base
+				Vector2(-hx * 0.14, waist_y),                           # Tucked feline waist (or soft ginger primordial pouch!)
+				Vector2(-hx * 0.72, haunch_bot),                        # Rounded thigh bottom
+				Vector2(-hx * 0.96, haunch_bot - 9.0)                   # Rear haunch curve
+			]
+		"eat_lean":
+			# Authentic low crouched feline feeding silhouette (folded rear haunches -> sloped shoulders dipping toward bowl!)
+			pts = [
+				Vector2(-28.5 * tlen, -26.0), Vector2(-14.0 * tlen, -36.5 * pouch), Vector2(6.0 * tlen, -34.0),
+				Vector2(22.5 * tlen, -24.5), Vector2(21.5 * tlen, -13.5), Vector2(3.0 * tlen, -12.5 + (pouch - 1.0) * 2.5),
+				Vector2(-19.5 * tlen, -11.5), Vector2(-30.0 * tlen, -17.5)
+			]
+		"litter_crouch":
+			pts = [
+				Vector2(-24.0, -32.0), Vector2(-5.0, -39.0 * pouch), Vector2(15.0, -36.0),
+				Vector2(23.0, -24.0), Vector2(16.0, -14.0), Vector2(-15.0, -14.0), Vector2(-26.0, -21.0)
+			]
+		"loaf":
+			var lb := clampf(pouch, 0.86, 1.24)
+			pts = [
+				Vector2(-25.0 * tlen, -30.0), Vector2(-6.0 * tlen, -41.0 * lb), Vector2(16.0 * tlen, -39.5 * lb),
+				Vector2(30.0 * lb, -25.0), Vector2(31.0 * lb, -9.0), Vector2(20.0 * lb, -2.0),
+				Vector2(-16.0 * lb, -2.0), Vector2(-30.0 * lb, -9.0), Vector2(-30.5 * lb, -21.0)
+			]
+		"sleep":
+			var sb := clampf(pouch, 0.86, 1.24)
+			pts = [
+				Vector2(-29.0 * tlen, -23.0), Vector2(-12.0 * tlen, -38.0 * sb), Vector2(12.0 * tlen, -37.0 * sb),
+				Vector2(30.0 * sb, -22.0), Vector2(32.0 * sb, -8.0), Vector2(18.0 * sb, -1.5),
+				Vector2(-18.0 * sb, -1.5), Vector2(-31.5 * sb, -10.0)
+			]
+		"stretch":
+			pts = [
+				Vector2(-26.0 * tlen, -48.0), Vector2(-12.0 * tlen, -51.0), Vector2(4.0 * tlen, -35.0),
+				Vector2(20.0 * tlen, -25.0), Vector2(28.0 * tlen, -16.0), Vector2(18.0 * tlen, -10.0),
+				Vector2(-2.0 * tlen, -17.0), Vector2(-22.0 * tlen, -27.0), Vector2(-30.0 * tlen, -38.0)
+			]
+		"stalk":
+			pts = [
+				Vector2(-27.0 * tlen, -35.0), Vector2(-10.0 * tlen, -38.5), Vector2(12.0 * tlen, -31.0),
+				Vector2(28.0 * tlen, -24.0), Vector2(24.0 * tlen, -14.5), Vector2(2.0 * tlen, -13.5),
+				Vector2(-22.0 * tlen, -16.0), Vector2(-31.0 * tlen, -25.0)
+			]
+		"picked_up":
+			pts = [
+				Vector2(-12.0, -60.0), Vector2(12.0, -60.0), Vector2(18.0 * chub, -36.0),
+				Vector2(19.5 * chub, -12.0), Vector2(11.0, 0.0), Vector2(-11.0, 0.0),
+				Vector2(-19.5 * chub, -12.0), Vector2(-18.0 * chub, -36.0)
+			]
+		"scared":
+			pts = [
+				Vector2(-24.0, -40.0), Vector2(-4.0, -56.0), Vector2(16.0, -48.0),
+				Vector2(26.0, -34.0), Vector2(20.0, -24.0), Vector2(-2.0, -32.0),
+				Vector2(-20.0, -25.0), Vector2(-28.0, -32.0)
+			]
+		"box":
+			pts = [Vector2(-19.0, -42.0), Vector2(19.0, -42.0), Vector2(23.0, -18.0), Vector2(-23.0, -18.0)]
+
+	var smooth := _catmull_rom_closed(pts, 3)
+	var morphed := _transition_ctrl.set_target_polygon(smooth, tp, _torso_poly.polygon.is_empty())
+	_torso_poly.polygon = morphed
+	_torso_poly.uv = _compute_bounds_uv(morphed)
+	_torso_outline.points = morphed
+
+func trigger_squash_impulse(impulse: Vector2) -> void:
+	_squash_vel += impulse
+
+func _resolve_visual_pose(cat: Dictionary) -> String:
+	var st := str(cat["state"])
+	if st == "vault_onto_perch":
+		is_traveling = true
+		return "falling"
+	if st in ["approach_window_climb", "approach_tree_climb"]:
+		is_traveling = true
+		return "walk"
+	if st in ["climb_wall", "climb_tree", "picked_up", "falling", "typing_desk", "pounce_prep", "chase_mouse", "zoomies", "run", "walk", "celebrate_catch", "scared_hide", "stalk_mouse", "belly_roll", "belly_bask", "bunny_kick", "sun_sprawl", "face_wash", "head_pat", "chin_scratch", "yawn", "sneeze", "blep", "scratch_ear", "chase_tail", "knead"]:
+		is_traveling = (st in ["walk", "run", "zoomies", "chase_mouse", "celebrate_catch"])
+		return st
+
+	var dist_x := absf(float(cat.get("target_x", cat["x"])) - float(cat["x"]))
+	var phys_speed := absf(float(cat.get("vx", 0.0)))
+	# Clean hysteresis prevents walk <-> sit pose flicker near arrival!
+	var enter_travel := (dist_x > 13.0 or phys_speed > 24.0)
+	var stay_travel := is_traveling and (dist_x > 5.5 or phys_speed > 8.5)
+	if (enter_travel or stay_travel) and st != "ride_vacuum":
+		is_traveling = true
+		return "run" if (phys_speed > 132.0 or (st in ["eat", "play_box"] and dist_x > 180.0)) else "walk"
+
+	is_traveling = false
+	return st
+
+func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: Vector2, typing_pulse: float, typing_left: bool) -> void:
+	_time += dt
+	cat_snapshot = cat
+	cat_id = str(cat["id"])
+	current_state = str(cat["state"])
+	var prev_vpose := visual_pose
+	visual_pose = _resolve_visual_pose(cat)
+	facing_right = bool(cat.get("facing_right", true))
+	accessories = cat.get("accessories", [])
+	bubble_text = str(cat.get("bubble", ""))
+	is_sick = bool(cat.get("is_sick", false))
+	is_hungry = float(cat["needs"]["hunger"]) < 25.0
+
+	var age_days := float(int(Time.get_unix_time_from_system()) - int(cat.get("adopted_unix", 0))) / 86400.0
+	var age_mult := 0.86 if age_days < 3.0 else (0.94 if age_days < 10.0 else 1.0)
+	var stage_head_bias := 1.06 if age_days < 3.0 else (0.98 if age_days < 10.0 else 1.0)
+	lifecycle_scale = age_mult * BASE_VISUAL_SCALE
+	var h_ratio := float(_body_profile.get("head_ratio", 1.0)) * stage_head_bias
+	_head_pivot.scale = _head_pivot.scale.lerp(Vector2(h_ratio, h_ratio), clampf(dt * 8.0, 0.0, 1.0))
+
+	var bcs_val := float(cat.get("body_condition", 5.0))
+	var btype_ovr := str(cat.get("body_type_override", "auto"))
+	var bcs_key := "%s_%.1f" % [btype_ovr, snappedf(bcs_val, 0.2)]
+	var new_tp := _torso_pose_for(visual_pose)
+	if bcs_key != _last_bcs_key or _body_profile.is_empty():
+		_last_bcs_key = bcs_key
+		_body_profile = SkinSpec.resolve_body_profile(skin_dict, bcs_val, btype_ovr)
+		_rebuild_torso_mesh(new_tp)
+	elif new_tp != _last_torso_pose:
+		_rebuild_torso_mesh(new_tp)
+	if prev_vpose != visual_pose:
+		_pose_elapsed = 0.0
+		if visual_pose == "chase_tail":
+			_gait_ctrl.reset_tail_chase()
+		if visual_pose in ["chase_mouse", "zoomies", "scared_hide", "scratch_post", "sneeze"]:
+			trigger_squash_impulse(Vector2(-1.6, 2.2))
+		elif visual_pose in ["sleep", "loaf", "play_box", "eat", "head_pat", "belly_roll", "belly_bask", "sun_sprawl"]:
+			trigger_squash_impulse(Vector2(1.7, -1.6))
+	else:
+		_pose_elapsed += dt
+		# Trigger multi-stage belly_bask roll transition once side-lie stage completes
+		if visual_pose == "belly_bask" and _last_torso_pose != _torso_pose_for(visual_pose):
+			_rebuild_torso_mesh(_torso_pose_for(visual_pose))
+
+	# Smooth easeInOut torso silhouette morphing & Unity-style IK/FK limb blending (ZERO 1-frame snap!)
+	_limb_blender.notify_pose_change(new_tp)
+	_limb_blender.step(dt)
+	if _transition_ctrl.is_transitioning():
+		var m_poly := _transition_ctrl.step(dt)
+		_torso_poly.polygon = m_poly
+		_torso_poly.uv = _compute_bounds_uv(m_poly)
+		_torso_outline.points = m_poly
+
+	var phys_vx := float(cat.get("vx", 0.0))
+	var phys_vy := float(cat.get("vy", 0.0))
+	var phys_ax := float(cat.get("ax", 0.0))
+	var is_airborne := (not bool(cat.get("is_grounded", true))) and (not visual_pose in ["picked_up", "climb_wall", "climb_tree"])
+
+	# Track authoritative fixed-step physics position directly (ZERO floor/wall penetration lag!)
+	var target_pos := Vector2(float(cat["x"]), floor_y - float(cat["y"]))
+	position = target_pos
+	_velocity = Vector2(phys_vx, -phys_vy)
+	_pos_prev = position
+
+	if is_hovered:
+		hover_duration += dt
+	else:
+		hover_duration = 0.0
+	_hover_card_alpha = lerpf(_hover_card_alpha, 1.0 if hover_duration >= 0.32 else 0.0, clampf(dt * 12.0, 0.0, 1.0))
+
+	# Overdamped soft squash spring (silky settle with ZERO micro-wobble!)
+	var force := (Vector2.ONE - _squash) * 130.0 - _squash_vel * 22.0
+	_squash_vel += force * dt
+	_squash += _squash_vel * dt
+	_squash = Vector2(clampf(_squash.x, 0.80, 1.22), clampf(_squash.y, 0.80, 1.22))
+
+	# Staged 3-Phase Spatial Turnaround (Spec Section 4.3: Head Leads -> Chest Pivots -> Pelvis & Tail Follow!)
+	var turn_dur: float = float(CatConfig.ANIMATION["turn_duration"])
+	var desired_right := facing_right
+	if visual_pose in ["typing_desk", "play_box", "picked_up"]:
+		desired_right = true
+
+	if desired_right != _prev_facing_right:
+		_prev_facing_right = desired_right
+		_turn_timer = turn_dur
+		_turn_switched = false
+		trigger_squash_impulse(Vector2(-0.85, 0.95))
+
+	var turn_head_lead := 0.0
+	if _turn_timer > 0.0:
+		_turn_timer = maxf(0.0, _turn_timer - dt)
+		var turn_u := 1.0 - clampf(_turn_timer / maxf(0.05, turn_dur), 0.0, 1.0)
+		# Stage 1 (0..0.46): head & ears anticipate turn toward new side before torso switches
+		if turn_u < 0.46:
+			turn_head_lead = -sin((turn_u / 0.46) * PI * 0.5) * 0.92
+		elif not _turn_switched:
+			_turn_switched = true
+			_visual_facing_sign = 1.0 if desired_right else -1.0
+			trigger_squash_impulse(Vector2(1.05, -0.85))
+			# Stage 3 inertia: spring tail lags & sweeps gracefully behind new rump!
+			for ti in range(1, _tail_vels.size()):
+				_tail_vels[ti].x += 105.0 * (float(ti) / 6.0)
+		else:
+			turn_head_lead = (1.0 - clampf((turn_u - 0.46) / 0.54, 0.0, 1.0)) * 0.55
+	else:
+		_visual_facing_sign = 1.0 if desired_right else -1.0
+
+	# Keep body thickness >= 0.90 at all times (never pancake-squish like a 2D cardboard cutout!)
+	var pivot_thick := 1.0 - sin(clampf(_turn_timer / maxf(0.05, turn_dur), 0.0, 1.0) * PI) * 0.10
+	_facing_scale = _visual_facing_sign * pivot_thick
+
+	# Delegate locomotion timing to unified CatGaitController + keep legacy mirror fields synced
+	var is_gallop := visual_pose in ["run", "zoomies", "chase_mouse"]
+	var is_walking := visual_pose in ["walk", "celebrate_catch"] or is_gallop
+	var is_climbing := visual_pose in ["climb_wall", "climb_tree"]
+	var spd := absf(phys_vx)
+	_gait_ctrl.stride_dist = _stride_dist
+	_gait_ctrl.walk_blend = _walk_blend
+	_gait_ctrl.gait_mode = _gait_mode
+	if is_climbing:
+		_gait_phase += dt * clampf(absf(phys_vy) * 0.058, 3.8, 8.5)
+	elif is_walking and not is_airborne and spd > 4.0:
+		_gait_phase += dt * clampf(spd * 0.055, 2.4, 12.0)
+	_gait_ctrl.step(dt, phys_vx, is_walking and not is_climbing, is_gallop, is_airborne, lifecycle_scale)
+	_stride_dist = _gait_ctrl.stride_dist
+	_walk_blend = _gait_ctrl.walk_blend
+	_gait_mode = _gait_ctrl.gait_mode
+	_update_ik_feet(dt, phys_vx, is_airborne, is_gallop, is_walking)
+
+	# Single-Source 2D Affective State Engine (Valence x Arousal -> conflict-free Ears, Tail, Pupils & Piloerection!)
+	_affect_state = CatAffectSystem.evaluate(cat, visual_pose)
+
+	# Continuous 8-Expression Facial Micro-Animation Layer driven by unified Affect State!
+	_facial_layer.step(dt, visual_pose, is_sick, is_hungry, is_hovered, _affect_state)
+
+	# Target-Driven 5-Phase Tail Chase (Spec Section 4.2: tracks actual live spring-tail tip!)
+	if visual_pose == "chase_tail" and _tail_pts.size() >= 7:
+		_tail_chase_state = _gait_ctrl.step_tail_chase(dt, _head_pivot.position, _tail_pts[6])
+
+	# Smoothly blend ear posture from single-source CatAffectSystem (-0.35 relaxed .. 0.68 airplane .. 1.0 pins)
+	var target_ear_mood := float(_affect_state.get("ear_mood", 0.0))
+	_ear_mood = lerpf(_ear_mood, target_ear_mood, clampf(dt * 8.0, 0.0, 1.0))
+
+	var target_purr := 1.0 if visual_pose in ["head_pat", "chin_scratch", "belly_roll", "belly_bask", "knead"] else 0.0
+	_purr_amp = lerpf(_purr_amp, target_purr, clampf(dt * 6.0, 0.0, 1.0))
+
+	var dist_cursor := (cursor_local - position).length()
+	var mood_now := float(cat.get("needs", {}).get("mood", 75.0))
+	_slow_blink_cd = maxf(0.0, _slow_blink_cd - dt)
+	if _slow_blink_timer > 0.0:
+		_slow_blink_timer = maxf(0.0, _slow_blink_timer - dt)
+	elif _slow_blink_cd <= 0.0 and dist_cursor < 185.0 and mood_now >= 65.0 and visual_pose in ["idle", "sit", "loaf", "perch_window", "perch_high"]:
+		_slow_blink_timer = float(CatConfig.ANIMATION["slow_blink_sec"])
+		_slow_blink_cd = _rng.randf_range(7.0, 14.0)
+
+	# Calm natural breathing (deeper soothing swell when purring — ZERO high-frequency pixel shaking!)
+	var breath := sin(_time * 1.75) * float(CatConfig.ANIMATION["breathing_amp"]) * (1.0 + _purr_amp * 0.65)
+	var body_mot := _gait_ctrl.compute_body_motion(_body_profile, phys_vx)
+	var hop_y: float = float(body_mot["vertical_offset"]) if (is_walking and not is_airborne and spd > 10.0) else 0.0
+
+	_smoothed_ax = lerpf(_smoothed_ax, phys_ax, clampf(dt * 5.0, 0.0, 1.0))
+	var shake_x := sin(_time * 20.0) * 1.0 if visual_pose == "scared_hide" else 0.0
+	var wiggle_x := sin(_time * 10.5) * 1.8 if visual_pose in ["stalk_mouse", "pounce_prep"] else 0.0
+	var body_rot := 0.0
+	if visual_pose in ["belly_roll", "belly_bask"]:
+		body_rot = sin(_time * 1.6) * 0.055
+	elif is_airborne:
+		body_rot = clampf(-phys_vy * 0.00050, -0.24, 0.26)
+	elif is_walking:
+		# Smoothly filtered acceleration / braking lean (ZERO 1-frame substep jerk!)
+		body_rot = clampf(_smoothed_ax * 0.000024 * signf(_facing_scale), -0.055, 0.055)
+
+	var typing := (visual_pose == "typing_desk")
+	_desk_node.visible = typing
+	_tail_fill.visible = not (typing or visual_pose == "play_box")
+	_tail_outline.visible = _tail_fill.visible
+
+	if typing:
+		_body_pivot.position = Vector2(0, -10)
+		_body_pivot.rotation = 0.0
+		_body_pivot.scale = Vector2(lifecycle_scale * _squash.x, lifecycle_scale * _squash.y)
+		_torso_poly.scale = Vector2(1.06, 0.96 + breath)
+		_torso_outline.scale = _torso_poly.scale
+		var look_x := clampf((cursor_local.x - position.x) * 0.016, -6.0, 6.0)
+		_head_pivot.position = Vector2(look_x, -60.0 + sin(_time * 2.4) * 1.2)
+		_head_pivot.rotation = look_x * 0.024
+		var idle_tap := 0.55 if sin(_time * 6.0) > 0.72 else 0.0
+		var p_eff := maxf(typing_pulse, idle_tap)
+		_paw_l_press = lerpf(_paw_l_press, 1.0 if (p_eff > 0.15 and typing_left) else 0.0, clampf(dt * 24.0, 0.0, 1.0))
+		_paw_r_press = lerpf(_paw_r_press, 1.0 if (p_eff > 0.15 and not typing_left) else 0.0, clampf(dt * 24.0, 0.0, 1.0))
+	else:
+		_body_pivot.position = Vector2(shake_x + wiggle_x, hop_y)
+		_body_pivot.rotation = lerpf(_body_pivot.rotation, body_rot, clampf(dt * 14.0, 0.0, 1.0))
+		_body_pivot.scale = Vector2(_facing_scale * lifecycle_scale * _squash.x, lifecycle_scale * _squash.y)
+		_update_head_and_torso_pose(dt, breath, is_gallop, cursor_local)
+		if _tail_fill.visible:
+			_update_spring_tail(dt)
+
+	var look_target := cursor_local
+	if visual_pose == "watch_fish":
+		look_target = position + Vector2(sin(_time * 1.35) * 48.0, -28.0)
+	elif visual_pose == "chase_tail" and not _tail_chase_state.is_empty():
+		var tt: Vector2 = _tail_chase_state["tail_target"]
+		look_target = position + Vector2(tt.x * signf(_facing_scale), tt.y) * lifecycle_scale
+	var head_world := position + _head_pivot.position * lifecycle_scale
+	var to_look := look_target - head_world
+	# KuroCat / Live2D 2.5D Spherical Head Perspective Vector ([-1, +1]) + Staged Turnaround Head Lead!
+	var raw_25d := Vector2(
+		clampf(to_look.x * signf(_facing_scale) / 230.0, -1.0, 1.0),
+		clampf(to_look.y / 210.0, -0.85, 0.85)
+	)
+	if absf(turn_head_lead) > 0.02:
+		raw_25d.x = clampf(turn_head_lead, -1.0, 1.0)
+	elif is_walking:
+		raw_25d = raw_25d.lerp(Vector2(0.45, -0.05), 0.55)
+	elif visual_pose in ["sleep", "cuddle_nap", "sun_sprawl"]:
+		raw_25d = Vector2(0.15, 0.25)
+	elif _torso_pose_for(visual_pose) == "belly_up":
+		raw_25d = Vector2(0.0, -0.18)
+	_head_look_25d = _head_look_25d.lerp(raw_25d, clampf(dt * 8.5, 0.0, 1.0))
+	# Independent Radar Ear swivel subtly tracking cursor horizontal offset
+	_radar_ear_bias = lerpf(_radar_ear_bias, clampf(to_look.x * signf(_facing_scale) / 260.0, -1.0, 1.0), clampf(dt * 5.0, 0.0, 1.0))
+
+	var target_pupil := Vector2(
+		clampf(to_look.x * signf(_facing_scale) * 0.011, -2.1, 2.1),
+		clampf(to_look.y * 0.011, -1.4, 1.4)
+	)
+	_pupil_offset = _pupil_offset.lerp(target_pupil, clampf(dt * 11.0, 0.0, 1.0))
+
+	_blink_timer -= dt
+	if _blink_timer <= 0.0:
+		_blink_amt = 1.0
+		_blink_timer = _rng.randf_range(2.6, 5.5)
+	else:
+		_blink_amt = maxf(0.0, _blink_amt - dt * 6.5)
+
+	_next_ear_twitch -= dt
+	if _next_ear_twitch <= 0.0:
+		_next_ear_twitch = _rng.randf_range(2.4, 6.0)
+		if _rng.randf() < 0.5:
+			_ear_l_twitch = 1.0
+		else:
+			_ear_r_twitch = 1.0
+	_ear_l_twitch = maxf(0.0, _ear_l_twitch - dt * 6.0)
+	_ear_r_twitch = maxf(0.0, _ear_r_twitch - dt * 6.0)
+
+	var want_bubble := (not bubble_text.is_empty()) or is_sick or is_hungry
+	_bubble_scale = lerpf(_bubble_scale, 1.0 if want_bubble else 0.0, clampf(dt * 12.0, 0.0, 1.0))
+
+	_shadow_node.queue_redraw()
+	_back_acc_node.queue_redraw()
+	_tail_art_node.queue_redraw()
+	_far_limbs_node.queue_redraw()
+	_torso_art_node.queue_redraw()
+	_near_limbs_node.queue_redraw()
+	_head_art_node.queue_redraw()
+	_face_node.queue_redraw()
+	if _prop_fg_node != null:
+		_prop_fg_node.queue_redraw()
+	if _head_deco_sprite.visible:
+		var h_bob := sin(_time * 2.8) * _head_deco_float_amp
+		if _torso_pose_for(visual_pose) == "belly_up":
+			_head_deco_sprite.rotation = -_head_pivot.rotation
+			_head_deco_sprite.position = Vector2(0.0, -34.0 + h_bob).rotated(-_head_pivot.rotation)
+		else:
+			_head_deco_sprite.rotation = 0.0
+			_head_deco_sprite.position = _head_deco_base_pos + Vector2(0.0, h_bob)
+		var pulse := 0.90 + 0.10 * sin(_time * 3.6)
+		_head_deco_sprite.modulate = Color(1.0, 1.0, 1.0, pulse)
+	if typing:
+		_desk_node.queue_redraw()
+	_overlay_node.queue_redraw()
+
+func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, cursor_local: Vector2) -> void:
+	var tlen: float = float(_body_profile.get("torso_len", 1.0))
+	var nlen: float = float(_body_profile.get("neck_len", 1.0))
+	var llen: float = float(_body_profile.get("leg_len", 1.0))
+	var leg_lift := (llen - 1.0) * 14.0
+	var target_t_scale := Vector2(1.0 + breath * 0.7, 1.0 - breath * 0.4)
+	var target_t_rot := 0.0
+	var target_h_pos := Vector2(3.5, -61.5 - (nlen - 1.0) * 12.0)
+	var target_h_rot := 0.0
+
+	match visual_pose:
+		"sleep", "cuddle_nap":
+			target_t_scale = Vector2(1.02 + breath * 1.4, 1.0 - breath * 0.8)
+			target_h_pos = Vector2(14.0, -18.0)
+			target_h_rot = 0.16
+		"sun_sprawl":
+			# Lazy side-lying basking sprawl ("侧躺摊大饼晒太阳") with cozy tilted head & deep ribcage breath!
+			target_t_scale = Vector2(1.02 + breath * 1.2, 1.0 + breath * 1.8)
+			target_h_pos = Vector2(26.5, -16.5)
+			target_h_rot = 0.34
+		"belly_roll", "belly_bask", "bunny_kick":
+			# Cozy supine belly-up sprawl: head rolls naturally upside-down with the torso (chin & face up, crown resting near ground)!
+			if _torso_pose_for(visual_pose) == "sun_sprawl":
+				target_t_scale = Vector2(1.02 + breath * 1.2, 1.0 + breath * 1.8)
+				target_h_pos = Vector2(26.5, -16.5)
+				target_h_rot = 0.42
+			elif visual_pose == "bunny_kick":
+				var bk := sin(_time * 11.0)
+				target_t_scale = Vector2(1.0 + bk * 0.025, 1.0 - bk * 0.025)
+				target_h_pos = Vector2(26.5, -23.5 + bk * 0.8)
+				target_h_rot = 1.62 + bk * 0.07
+			else:
+				target_t_scale = Vector2(1.02 + breath, 0.98 + breath * 2.0)
+				target_h_pos = Vector2(27.5, -24.0)
+				target_h_rot = 1.98 + sin(_time * 1.6) * 0.06
+		"face_wash":
+			# Classic feline sitting face-wash grooming!
+			var wash := sin(_time * 3.0)
+			target_h_pos = Vector2(4.0 + wash * 1.8, -60.0 + absf(wash) * 2.0)
+			target_h_rot = 0.16 + wash * 0.12
+		"climb_wall", "climb_tree":
+			var cl := sin(_gait_phase)
+			target_t_scale = Vector2(0.97 - cl * 0.03, 1.02 + cl * 0.05)
+			target_t_rot = -0.04 + cl * 0.04
+			target_h_pos = Vector2(5.5, -67.0 + cl * 2.2)
+			target_h_rot = -0.34 + cl * 0.04
+		"head_pat":
+			target_t_scale = Vector2(1.06, 0.92 + breath)
+			target_h_pos = Vector2(5.0, -53.5 + sin(_time * 3.2) * 1.0)
+			target_h_rot = 0.06
+		"chin_scratch":
+			target_h_pos = Vector2(6.0, -63.0)
+			target_h_rot = -0.24 + sin(_time * 2.8) * 0.04
+		"yawn":
+			target_t_scale = Vector2(0.98, 1.04)
+			target_h_pos = Vector2(4.0, -63.0)
+			target_h_rot = -0.22
+		"sneeze":
+			var sn := sin(_time * 9.0)
+			target_h_pos = Vector2(8.0 + sn * 2.2, -57.5 + absf(sn) * 2.2)
+			target_h_rot = 0.20 * sn
+		"blep":
+			target_h_pos = Vector2(5.0, -61.0)
+			target_h_rot = 0.07
+		"scratch_ear":
+			target_t_rot = 0.10
+			target_h_pos = Vector2(4.0, -57.0 + sin(_time * 9.2) * 1.2)
+			target_h_rot = -0.24 + sin(_time * 9.2) * 0.05
+		"chase_tail":
+			# Target-Driven 5-Phase Causal Tail Chase (Spec Section 4.2: tracks actual live tail tip!)
+			var tc_ang := float(_tail_chase_state.get("head_angle", -0.28))
+			var tc_phase := str(_tail_chase_state.get("phase", "track"))
+			var lunge := -3.5 if tc_phase in ["reach", "catch"] else 0.0
+			target_t_rot = -0.06 + (-0.06 if tc_phase == "catch" else 0.0)
+			target_h_pos = Vector2(4.0 + lunge, -42.5)
+			target_h_rot = tc_ang
+		"loaf", "ride_vacuum":
+			target_t_scale = Vector2(1.0 + breath, 1.0 - breath * 0.5)
+			target_h_pos = Vector2(18.0, -37.0)
+		"stretch":
+			# Two-Stage Real Cat Stretch! Stage 1 (0..2.2s): downward-dog chest stretch -> Stage 2 (2.2s+): arched back + yawn!
+			if _pose_elapsed < 2.2:
+				target_t_scale = Vector2(1.08, 0.94)
+				target_t_rot = 0.12
+				target_h_pos = Vector2(26.0, -24.0)
+				target_h_rot = 0.10
+			else:
+				target_t_scale = Vector2(0.94, 1.12)
+				target_t_rot = -0.14
+				target_h_pos = Vector2(18.0, -48.0)
+				target_h_rot = -0.24
+		"walk", "celebrate_catch":
+			# Liquid feline spine micro-undulation + Predator Head Gyro-Stabilization perched on sculpted neck!
+			var w_ang := fposmod(_stride_dist / maxf(24.0, 32.0 * tlen), 1.0) * TAU
+			target_t_scale = Vector2(1.0 + cos(w_ang) * 0.015 * _walk_blend, 1.0 - cos(w_ang) * 0.011 * _walk_blend)
+			target_t_rot = sin(w_ang) * 0.024 * _walk_blend
+			target_h_pos = Vector2(30.5 * tlen, -55.5 - leg_lift - (nlen - 1.0) * 6.5 + absf(sin(w_ang)) * 0.35 * _walk_blend)
+			target_h_rot = -0.05 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.78)
+		"run", "zoomies", "chase_mouse":
+			var r_ang := fposmod(_stride_dist / maxf(32.0, 48.0 * tlen), 1.0) * TAU
+			var stretch_f := sin(r_ang) * _walk_blend
+			target_t_scale = Vector2(1.0 + stretch_f * 0.072, 1.0 - stretch_f * 0.052)
+			target_t_rot = cos(r_ang) * 0.068 * _walk_blend
+			target_h_pos = Vector2(32.5 * tlen, -54.0 - leg_lift - (nlen - 1.0) * 5.0 + cos(r_ang) * 0.8 * _walk_blend)
+			target_h_rot = -0.04 - target_t_rot * 0.48
+		"falling":
+			target_t_scale = Vector2(1.08, 0.92)
+			target_t_rot = -0.06
+			target_h_pos = Vector2(30.5 * tlen, -55.0 - leg_lift)
+			target_h_rot = 0.20
+		"scratch_post":
+			var rake := sin(_time * 7.2)
+			target_t_scale = Vector2(0.96, 1.05 + rake * 0.025)
+			target_h_pos = Vector2(6.0, -72.0 + rake * 1.6)
+			target_h_rot = -0.12
+		"eat", "drink_water":
+			# Dedicated 3-Phase Rhythmic Eating Animation: Dip & Bite (0..0.46s) -> Lift & Happy Chew (0.46..1.02s) -> Lick Lips (1.02..1.32s)
+			var cyc := fmod(_pose_elapsed, 1.32)
+			if cyc < 0.46:
+				var dip := sin((cyc / 0.46) * PI)
+				target_t_scale = Vector2(1.03 + dip * 0.02, 0.96 - dip * 0.03)
+				target_t_rot = 0.06 + dip * 0.04
+				target_h_pos = Vector2(29.0 + dip * 2.2, -19.5 + dip * 3.2)
+				target_h_rot = 0.46 + dip * 0.16
+			elif cyc < 1.02:
+				var chew := sin(_time * 13.0)
+				target_t_scale = Vector2(1.0 + breath * 0.8, 0.99 + chew * 0.014)
+				target_t_rot = 0.02
+				target_h_pos = Vector2(27.0, -25.0 + chew * 0.95)
+				target_h_rot = 0.25 + chew * 0.045
+			else:
+				var lick := sin(((cyc - 1.02) / 0.30) * PI)
+				target_t_scale = Vector2(1.0, 1.0)
+				target_h_pos = Vector2(27.5, -24.2 - lick * 1.2)
+				target_h_rot = 0.28 - lick * 0.06
+		"use_litter":
+			target_h_pos = Vector2(16.0, -42.0)
+			target_h_rot = 0.12 + sin(_time * 4.8) * 0.06
+		"watch_fish":
+			target_h_pos = Vector2(11.0, -56.0)
+			target_h_rot = sin(_time * 1.1) * 0.16
+		"play_yarn":
+			target_h_pos = Vector2(14.0, -52.0)
+			target_h_rot = 0.22 + sin(_time * 4.4) * 0.06
+		"stalk_mouse", "pounce_prep":
+			target_h_pos = Vector2(28.0, -29.0)
+			target_h_rot = 0.06
+		"groom":
+			target_h_pos = Vector2(8.0, -56.0 + sin(_time * 3.6) * 1.8)
+			target_h_rot = 0.18 + sin(_time * 3.6) * 0.08
+		"social_groom":
+			target_h_pos = Vector2(15.0, -52.0 + sin(_time * 4.2) * 2.2)
+			target_h_rot = 0.24 + sin(_time * 4.2) * 0.09
+		"box_tussle":
+			target_h_pos = Vector2(12.0, -56.0)
+			target_h_rot = sin(_time * 7.0) * 0.08
+		"picked_up":
+			target_h_pos = Vector2(0.0, -72.0)
+			target_h_rot = clampf(-_velocity.x * 0.0012, -0.30, 0.30)
+		"scared_hide":
+			target_h_pos = Vector2(21.0, -47.0)
+			target_h_rot = -0.08
+		"play_box":
+			target_h_pos = Vector2(0.0, -52.0 + sin(_time * 1.9) * 5.2)
+			target_h_rot = sin(_time * 1.3) * 0.08
+		_:
+			var to_c := cursor_local - position
+			if to_c.length() < 260.0:
+				target_h_rot = clampf(to_c.y * 0.0005, -0.14, 0.14)
+
+	var k := clampf(dt * (16.0 if is_gallop else 12.0), 0.0, 1.0)
+	_torso_poly.scale = _torso_poly.scale.lerp(target_t_scale, k)
+	_torso_outline.scale = _torso_poly.scale
+	_torso_poly.rotation = lerpf(_torso_poly.rotation, target_t_rot, k)
+	_torso_outline.rotation = _torso_poly.rotation
+	_head_pivot.position = _head_pivot.position.lerp(target_h_pos, k)
+	_head_rot = lerpf(_head_rot, target_h_rot, k)
+	_head_pivot.rotation = _head_rot
+
+func _update_spring_tail(dt: float) -> void:
+	var sil: Dictionary = skin_dict.get("silhouette", {})
+	var fluff := clampf(float(sil.get("tail_fluffiness", 1.0)), 0.6, 1.5)
+	var t_thick := clampf(float(sil.get("tail_thickness", 1.0)), 0.75, 1.35)
+	var t_len := clampf(float(sil.get("tail_length", 1.0)), 0.82, 1.35)
+	var tail_mode := str(_affect_state.get("tail_mode", "neutral"))
+	var pilo := float(_affect_state.get("piloerection", 0.0))
+	var scared := (visual_pose == "scared_hide") or (tail_mode == "bottlebrush")
+	var base_w := (7.2 + pilo * 5.6) * fluff * t_thick
+	var is_cyber_t := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
+	_tail_fill.width = base_w
+	_tail_outline.width = base_w + (1.2 if is_cyber_t else 1.8)
+
+	var tp := _torso_pose_for(visual_pose)
+	var anchor := Vector2(-21.0, -15.0)
+	var tlen_t: float = float(_body_profile.get("torso_len", 1.0))
+	var llen_t: float = float(_body_profile.get("leg_len", 1.0))
+	match tp:
+		"walk": anchor = Vector2(-33.0 * tlen_t, -43.5 - (llen_t - 1.0) * 14.0)
+		"sun_sprawl": anchor = Vector2(-31.0, -10.0)
+		"chase_tail_c": anchor = Vector2(-24.0, -28.0)
+		"climb_vertical": anchor = Vector2(-11.0, -14.0)
+		"belly_up": anchor = Vector2(-29.0, -10.0)
+		"eat_lean": anchor = Vector2(-26.0, -34.0)
+		"litter_crouch": anchor = Vector2(-22.0, -26.0)
+		"upright_scratch": anchor = Vector2(-18.0, -18.0)
+		"stretch": anchor = Vector2(-24.0, -45.0)
+		"stalk": anchor = Vector2(-27.0, -29.0)
+		"scared": anchor = Vector2(-24.0, -36.0)
+		"picked_up": anchor = Vector2(-6.0, -4.0)
+		"sleep", "loaf": anchor = Vector2(-24.0, -11.0)
+
+	_tail_pts[0] = anchor
+	var is_hunting := (tail_mode == "hunting_low") or (visual_pose in ["stalk_mouse", "pounce_prep"])
+	var is_lashing := (tail_mode == "lashing")
+	var is_tucked := (tail_mode == "tucked")
+	# Calm, natural feline tail cadence (eliminates frantic cartoon whipping!)
+	var wag_freq := 7.2 if scared else (5.8 if is_lashing else (4.2 if visual_pose == "chase_tail" else (5.0 if is_hunting else 1.55)))
+	var wag_amp := 7.5 if scared else (7.8 if is_lashing else (9.0 if visual_pose == "chase_tail" else (2.4 if visual_pose == "sun_sprawl" else 3.4)))
+	var inertia_x := clampf(-_velocity.x * 0.032 * signf(_facing_scale), -10.0, 10.0)
+
+	# Build ideal target chain FIRST, constrain with FABRIK, then smoothly ease -> ZERO spring-vs-constraint jitter!
+	var target_chain := PackedVector2Array()
+	target_chain.resize(7)
+	target_chain[0] = anchor
+	for i in range(1, 7):
+		var frac := float(i) / 6.0
+		var seg := Vector2(-5.2, -4.8)
+		if visual_pose in ["perch_window", "perch_high"]:
+			seg = Vector2(-2.0 + sin(_time * 1.9 - frac * 2.0) * 3.0, 7.2)
+		elif tp == "climb_vertical":
+			seg = Vector2(-2.2 + sin(_time * 3.2 - frac * 2.0) * 3.0, 6.8)
+		elif tp == "sun_sprawl":
+			seg = Vector2(-5.8, -0.8 + sin(_time * 1.3 - frac * 2.2) * 1.8 * frac)
+		elif tp == "chase_tail_c":
+			var loop_a := _time * 3.4 - frac * 1.3
+			seg = Vector2(cos(loop_a) * 4.0 + 1.4, -5.2 + sin(loop_a) * 3.2)
+		elif tp == "belly_up":
+			seg = Vector2(-5.5, -2.0 + sin(_time * (5.6 if is_lashing else 2.0) - frac * 1.8) * (4.0 if is_lashing else 2.2))
+		elif is_tucked:
+			seg = Vector2(-2.5 + frac * 4.5, 4.6 - frac * 2.2)
+		elif is_lashing:
+			seg = Vector2(-5.8, -2.2 + sin(_time * 6.0 - frac * 1.7) * 4.4 * frac)
+		elif tp == "sit" or tp == "upright_scratch":
+			seg = Vector2(-5.5 * (1.0 - frac * 0.55), -5.0 + frac * 1.0)
+		elif tp == "sleep":
+			seg = Vector2(7.0 * (1.0 - frac * 0.45), 1.2 - frac * 3.5)
+		elif tp == "loaf":
+			seg = Vector2(5.2, 0.8)
+		elif tp == "picked_up":
+			seg = Vector2(sin(_time * 3.8 + frac * 2.0) * 3.0, 6.2)
+		elif is_hunting:
+			var tip_flick := sin(_time * 7.8) * 4.2 if i >= 5 else 0.0
+			seg = Vector2(-6.5, -0.5 + tip_flick * 0.4)
+		elif tp == "walk" and tail_mode == "question_mark":
+			var q_x := (-2.2 if frac < 0.65 else 3.8)
+			var q_y := (-6.6 if frac < 0.72 else -2.2)
+			seg = Vector2(q_x, q_y)
+		elif tp in ["walk", "eat_lean", "litter_crouch"]:
+			var arch := -4.6 + sin(frac * PI * 1.15) * 4.2
+			var lift := -2.4 - sin(frac * PI * 0.78) * 5.8
+			seg = Vector2(arch, lift)
+		elif tp == "stretch":
+			seg = Vector2(-2.6, -7.8)
+		elif scared:
+			seg = Vector2(-2.2, -8.6)
+
+		var wag_mult := (0.05 if (is_hunting and i < 5) else 0.22)
+		target_chain[i] = target_chain[i - 1] + seg * t_len + Vector2(
+			inertia_x * frac * 0.25 + sin(_time * wag_freq - frac * 2.1) * wag_amp * frac * wag_mult,
+			cos(_time * wag_freq * 0.7 - frac * 1.7) * 1.4 * frac
+		)
+
+	var max_bend: float = float(CatConfig.ANIMATION["tail_max_bend_rad"])
+	var seg_len := 6.8 * t_len
+	target_chain = CatGaitController.constrain_tail_chain_fabrik(target_chain, anchor, seg_len, max_bend)
+	var smooth_k := 1.0 - exp(-dt * 8.5)
+	_tail_pts[0] = anchor
+	for i in range(1, 7):
+		_tail_pts[i] = _tail_pts[i].lerp(target_chain[i], smooth_k)
+		_tail_vels[i] = Vector2.ZERO
+	_tail_pts = CatGaitController.constrain_tail_chain_fabrik(_tail_pts, anchor, seg_len, max_bend)
+	_tail_fill.points = _tail_pts
+	_tail_outline.points = _tail_pts
+
+# --- v6.0 Somatotype-Aware Zero-Merge All-Speed 4-Leg Gait & 3-Segment Digitigrade IK ---
+# Wide 3/4 depth offset (-8.5, -3.5) + strict 180-deg left/right opposition across Walk, Trot & Run
+# guarantees ALL 4 LEGS remain unmistakably visible in every single running & walking frame!
+const _IK_HOME_X: Array[float] = [-29.0, 12.0, -20.5, 20.5] # Reference balanced wheelbase (41px both sides)
+const _IK_GROUND_Y: Array[float] = [-6.5, -6.5, -1.5, -1.5]
+const _IK_HIP_POS: Array[Vector2] = [Vector2(-29.0, -34.0), Vector2(12.0, -34.0), Vector2(-20.5, -31.0), Vector2(20.5, -31.0)]
+
+func _hip_pos_for(idx: int) -> Vector2:
+	var tlen: float = float(_body_profile.get("torso_len", 1.0))
+	var llen: float = float(_body_profile.get("leg_len", 1.0))
+	var wb := 20.5 * tlen
+	var lift := (llen - 1.0) * 14.0
+	match idx:
+		0: return Vector2(-wb - 8.5, -34.5 - lift) # Far Hind (LH)
+		1: return Vector2(wb - 8.5, -34.5 - lift)  # Far Front (LF)
+		2: return Vector2(-wb, -31.0 - lift)       # Near Hind (RH)
+		_: return Vector2(wb, -31.0 - lift)        # Near Front (RF)
+
+func _home_x_for(idx: int) -> float:
+	return _hip_pos_for(idx).x
+
+static func _solve_two_bone_ik(hip: Vector2, foot: Vector2, len1: float, len2: float, bend_dir: float) -> Vector2:
+	var to_foot := foot - hip
+	var dist := clampf(to_foot.length(), absf(len1 - len2) + 0.5, len1 + len2 - 0.15)
+	var base_ang := to_foot.angle()
+	var cos_a := clampf((len1 * len1 + dist * dist - len2 * len2) / maxf(0.001, 2.0 * len1 * dist), -1.0, 1.0)
+	var a := acos(cos_a)
+	var ang := base_ang + a * bend_dir
+	return hip + Vector2(cos(ang), sin(ang)) * len1
+
+## True 3-Segment Digitigrade Feline Hindlimb: Hip -> Stifle (gentle forward haunch) -> Hock (sleek backward ankle) -> Paw!
+static func _solve_hind_3seg(hip: Vector2, foot: Vector2, is_far: bool) -> Array[Vector2]:
+	var dx := foot.x - hip.x
+	var ground_y := -6.5 if is_far else -1.5
+	var lift := maxf(0.0, ground_y - foot.y)
+	var stifle := hip + Vector2(
+		2.8 + clampf(dx * 0.16, -2.2, 2.4),
+		8.8 - clampf(lift * 0.18, 0.0, 2.2)
+	)
+	var dist := maxf(8.0, (foot - stifle).length())
+	var slack := 1.032 + clampf(lift * 0.008, 0.0, 0.055)
+	var l_tibia := dist * 0.52 * slack
+	var l_meta := dist * 0.48 * slack
+	var hock := _solve_two_bone_ik(stifle, foot, l_tibia, l_meta, 1.0)
+	return [hip, stifle, hock, foot]
+
+## True 3-Segment Digitigrade Feline Forelimb: Shoulder -> Elbow (sleek subtle BACKWARD bend!) -> Wrist -> Paw!
+static func _solve_front_3seg(shoulder: Vector2, foot: Vector2, swing_u: float, is_far: bool) -> Array[Vector2]:
+	var curl := sin(clampf(swing_u / 0.78, 0.0, 1.0) * PI) if swing_u >= 0.0 else 0.0
+	var wrist := foot + Vector2(-0.8 + curl * 2.2, -4.4 - curl * 1.4)
+	var paw := wrist + Vector2(0.8 - curl * 2.6, 4.4 + curl * 0.4)
+	var dist := maxf(8.0, (wrist - shoulder).length())
+	var slack := 1.014 + curl * 0.068
+	var l_humerus := dist * 0.48 * slack
+	var l_radius := dist * 0.52 * slack
+	var elbow := _solve_two_bone_ik(shoulder, wrist, l_humerus, l_radius, 1.0)
+	return [shoulder, elbow, wrist, paw]
+
+## Distance-Coupled All-Speed 4-Leg Gait Evaluator (STRICT 180-deg anti-merge across Walk, Trot & Run!):
+## Walk   = 4-Beat Lateral Sequence (LH 0.00 -> LF 0.25 -> RH 0.50 -> RF 0.75, duty 0.70)
+## Trot   = Wide Diagonal Trot      (LH 0.00, RF 0.12 vs RH 0.50, LF 0.62, duty 0.56)
+## Gallop = Wide Scissor 4-Leg Run  (LH 0.00, RF 0.18 vs RH 0.50, LF 0.68, duty 0.48 -> NEVER merges into 2 legs!)
+func _eval_hildebrand_foot(idx: int) -> Dictionary:
+	_gait_ctrl.stride_dist = _stride_dist
+	_gait_ctrl.walk_blend = _walk_blend
+	_gait_ctrl.gait_mode = _gait_mode
+	return _gait_ctrl.eval_foot(idx, _body_profile)
+
+func _update_ik_feet(_dt: float, _phys_vx: float, is_airborne: bool, _is_gallop: bool, is_walking: bool) -> void:
+	if is_airborne or not is_walking:
+		_foot_initialized = false
+		return
+	_foot_initialized = true
+	for i in range(4):
+		var ev := _eval_hildebrand_foot(i)
+		var local_p: Vector2 = ev["pos"]
+		_foot_wx[i] = position.x + local_p.x * _visual_facing_sign * lifecycle_scale
+		_foot_stepping[i] = float(ev["swing_u"]) >= 0.0
+
+func _ik_foot_local(idx: int, _is_gallop: bool) -> Vector2:
+	return _eval_hildebrand_foot(idx)["pos"]
+
+func _draw_digitigrade_leg(
+	canvas: Node2D,
+	pts: Array[Vector2],
+	widths: Array[float],
+	fill_color: Color,
+	sock_color: Color,
+	outline: Color,
+	paw_curl: float = 0.0,
+	seamless_top: bool = true
+) -> void:
+	var is_cyber := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
+	var stroke := 0.85 if is_cyber else 0.95
+	var eff_outline := Color("#2F3B57", 0.78) if is_cyber else outline
+	var p0 := pts[0]
+	var p1 := pts[1]
+	var p2 := pts[2]
+	var p3 := pts[3]
+	var w0 := widths[0] * 0.82
+	var w1 := widths[1] * 0.82
+	var w2 := widths[2] * 0.84
+	var w3 := widths[3] * 0.84
+	var sock_mid := p2.lerp(p3, 0.42)
+	var w_sock := lerpf(w2, w3, 0.42)
+	var paw_tip := p3 + Vector2(lerpf(2.2, -1.0, paw_curl), lerpf(0.6, 1.4, paw_curl))
+
+	if stroke > 0.01:
+		if not seamless_top:
+			_draw_tapered_segment(canvas, p0, p1, w0 + stroke, w1 + stroke, eff_outline, true, true)
+		else:
+			var mid01 := p0.lerp(p1, 0.48)
+			_draw_tapered_segment(canvas, mid01, p1, lerpf(w0, w1, 0.48) + stroke, w1 + stroke, eff_outline, false, true)
+		_draw_tapered_segment(canvas, p1, p2, w1 + stroke, w2 + stroke, eff_outline, true, true)
+		_draw_tapered_segment(canvas, p2, p3, w2 + stroke, w3 + stroke, eff_outline, true, true)
+		canvas.draw_colored_polygon(_ellipse_points(paw_tip, w3 + stroke + 0.9, w3 * 0.72 + stroke, 12), eff_outline)
+
+	# Seamless organic fur integration at hip/shoulder for near limbs (zero pasted-on outline crease!)
+	if seamless_top:
+		canvas.draw_colored_polygon(_ellipse_points(p0 + Vector2(0.0, 1.0), w0 * 1.35, w0 * 1.15, 14), fill_color)
+	_draw_tapered_segment(canvas, p0, p1, w0, w1, fill_color, true, true)
+	_draw_tapered_segment(canvas, p1, p2, w1, w2, fill_color, true, true)
+	_draw_tapered_segment(canvas, p2, sock_mid, w2, w_sock, fill_color, true, true)
+	_draw_tapered_segment(canvas, sock_mid, p3, w_sock, w3, sock_color, true, true)
+	canvas.draw_colored_polygon(_ellipse_points(paw_tip, w3 + 1.0, w3 * 0.72, 12), sock_color)
+	# Delicate plump cat paw toe creases (soft studio illustration polish!)
+	var toe_col := sock_color.darkened(0.32)
+	toe_col.a = 0.52
+	canvas.draw_line(paw_tip + Vector2(w3 * 0.28, -w3 * 0.10), paw_tip + Vector2(w3 * 0.72, w3 * 0.28), toe_col, 0.85, true)
+	canvas.draw_line(paw_tip + Vector2(-w3 * 0.12, w3 * 0.05), paw_tip + Vector2(w3 * 0.18, w3 * 0.44), toe_col, 0.85, true)
+
+# --- Graceful Anatomically Balanced Feline Gait Evaluator (ZERO jagged crab-kinks!) ---
+## Returns [foot_offset_x, foot_lift_y, joint_bend_x] for a single leg at phase in [0..TAU].
+func _eval_step_cycle(phase: float, stride: float, lift_h: float, is_hind: bool = false) -> Vector3:
+	var t := fposmod(phase, TAU) / TAU # 0..1
+	if t < 0.58:
+		var u := t / 0.58
+		var fx := lerpf(stride, -stride, u)
+		# Soft subtle anatomical bend (hind hock gently angled back, front leg sleek & smooth!)
+		var jx := lerpf(-1.6, -3.4, u) if is_hind else lerpf(-0.6, -1.4, u)
+		return Vector3(fx, 0.0, jx)
+	else:
+		var u := (t - 0.58) / 0.42
+		var fx := lerpf(-stride, stride, u * u * (3.0 - 2.0 * u))
+		var fy := sin(u * PI) * lift_h
+		var jx := lerpf(-3.2, -1.2, u) if is_hind else (sin(u * PI) * 2.2 - 0.4)
+		return Vector3(fx, fy, jx)
+
+func _draw_shadow(canvas: Node2D) -> void:
+	if visual_pose in ["climb_wall", "climb_tree"]:
+		return
+	var support_y := float(cat_snapshot.get("support_y", 0.0))
+	var h_above := maxf(0.0, float(cat_snapshot.get("y", 0.0)) - support_y)
+	var sc := clampf(1.0 - h_above / 260.0, 0.28, 1.0) * lifecycle_scale
+	var tp := _torso_pose_for(visual_pose)
+	var base_rx := 54.0 if visual_pose == "typing_desk" else (44.0 if tp in ["walk", "sun_sprawl", "belly_up", "stretch"] else 33.0)
+	var rx := base_rx * sc
+	var ry := 5.6 * sc
+	var c := Vector2(0.0, h_above - 0.8)
+	# Soft 3-ring feathered ground contact shadow (premium studio grounded depth!)
+	canvas.draw_colored_polygon(_ellipse_points(c, rx * 1.16, ry * 1.28, 22), Color(0.08, 0.06, 0.09, 0.06 * sc))
+	canvas.draw_colored_polygon(_ellipse_points(c, rx * 0.94, ry * 0.92, 20), Color(0.08, 0.06, 0.09, 0.11 * sc))
+	canvas.draw_colored_polygon(_ellipse_points(c, rx * 0.66, ry * 0.58, 16), Color(0.06, 0.05, 0.08, 0.14 * sc))
+
+func _draw_back_accessories(canvas: Node2D) -> void:
+	if accessories.has("angel_wings"):
+		var flap := sin(_time * 7.2) * 6.0
+		var wing := PackedVector2Array([Vector2(-4, -40), Vector2(-26, -58 + flap), Vector2(-30, -43 + flap * 0.5), Vector2(-14, -34)])
+		canvas.draw_colored_polygon(wing, Color(1, 1, 1, 0.95))
+		canvas.draw_polyline(wing + PackedVector2Array([wing[0]]), Color("#94A3B8"), 1.6, true)
+	elif accessories.has("hero_cape"):
+		var wave := sin(_time * 8.5) * 4.5
+		var cape := PackedVector2Array([Vector2(10, -42), Vector2(-28, -36 + wave), Vector2(-35, -20 + wave), Vector2(0, -28)])
+		canvas.draw_colored_polygon(cape, Color("#EF4444"))
+		canvas.draw_polyline(cape + PackedVector2Array([cape[0]]), Color("#991B1B"), 1.8, true)
+
+func _draw_feline_leg(
+	canvas: Node2D,
+	hip: Vector2,
+	knee: Vector2,
+	ankle: Vector2,
+	w_hip: float,
+	w_ankle: float,
+	fill_color: Color,
+	sock_color: Color,
+	outline: Color,
+	show_beans: bool = false,
+	seamless_top: bool = true
+) -> void:
+	var is_cyber := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
+	var w_h := w_hip * 0.78
+	var w_a := w_ankle * 0.84
+	var w_mid := (w_h + w_a) * 0.52
+	var stroke := 0.0 if is_cyber else 0.95
+	var paw_tip := ankle + Vector2(1.8, 0.7)
+	var sock_start := knee.lerp(ankle, 0.55)
+
+	if stroke > 0.01:
+		_draw_tapered_segment(canvas, hip, knee, w_h + stroke, w_mid + stroke, outline, not seamless_top, true)
+		_draw_tapered_segment(canvas, knee, ankle, w_mid + stroke, w_a + stroke, outline, true, true)
+		canvas.draw_colored_polygon(_ellipse_points(paw_tip, w_a + stroke + 0.8, w_a * 0.76 + stroke, 12), outline)
+
+	# Sleek slender tubular feline limb + smooth dipped paw tip (ZERO crab kinks, ZERO clunky boots!)
+	_draw_tapered_segment(canvas, hip, knee, w_h, w_mid, fill_color, true, true)
+	_draw_tapered_segment(canvas, knee, sock_start, w_mid, (w_mid + w_a) * 0.5, fill_color, true, true)
+	_draw_tapered_segment(canvas, sock_start, ankle, (w_mid + w_a) * 0.5, w_a, sock_color, true, true)
+	canvas.draw_colored_polygon(_ellipse_points(paw_tip, w_a + 0.9, w_a * 0.76, 12), sock_color)
+
+	if show_beans:
+		var pad := _coat_color("paw_pad_color", "#F8BBD0")
+		canvas.draw_circle(paw_tip + Vector2(0.2, 0.4), 1.8, pad)
+		canvas.draw_circle(paw_tip + Vector2(-1.2, -0.9), 0.85, pad)
+		canvas.draw_circle(paw_tip + Vector2(0.5, -1.4), 0.85, pad)
+		canvas.draw_circle(paw_tip + Vector2(2.0, -0.8), 0.85, pad)
+	elif not is_cyber:
+		var crease := outline.lerp(sock_color, 0.45)
+		crease.a = 0.65
+		canvas.draw_line(paw_tip + Vector2(w_a * 0.15, w_a * 0.48), paw_tip + Vector2(w_a * 0.35, -w_a * 0.08), crease, 0.78, true)
+		canvas.draw_line(paw_tip + Vector2(w_a * 0.56, w_a * 0.36), paw_tip + Vector2(w_a * 0.70, -w_a * 0.16), crease, 0.75, true)
+
+func _draw_tapered_segment(canvas: Node2D, a: Vector2, b: Vector2, ra: float, rb: float, col: Color, cap_a: bool, cap_b: bool) -> void:
+	var d := b - a
+	var length := d.length()
+	if length < 0.001:
+		canvas.draw_circle(a, maxf(ra, rb), col)
+		return
+	var dir := d / length
+	var perp := Vector2(-dir.y, dir.x)
+	var quad := PackedVector2Array([a + perp * ra, b + perp * rb, b - perp * rb, a - perp * ra])
+	canvas.draw_colored_polygon(quad, col)
+	if cap_a:
+		canvas.draw_circle(a, ra, col)
+	if cap_b:
+		canvas.draw_circle(b, rb, col)
+
+## FAR LIMBS: Clear 3/4 separation (x = -23 back, x = +21 front; 5px higher perspective ground plane; 16% darker depth shade!)
+func _draw_far_limbs(canvas: Node2D) -> void:
+	var tp := _torso_pose_for(visual_pose)
+	if tp in ["sleep", "loaf", "box", "typing"]:
+		return
+	var raw_base := _coat_color("base_color", "#F59E42")
+	# Prevent dark-coat far legs (e.g. cyber_egyptian) from vanishing into pitch black!
+	var base := raw_base.lerp(Color("#232B42"), 0.22) if raw_base.get_luminance() < 0.14 else raw_base.darkened(0.16)
+	var sock := _paw_fill_color().darkened(0.12)
+	var out := _warm_outline_color()
+
+	match tp:
+		"walk":
+			if visual_pose == "falling":
+				var fh0 := _hip_pos_for(0)
+				var ff1 := _hip_pos_for(1)
+				_draw_feline_leg(canvas, fh0, fh0 + Vector2(-2, 16), fh0 + Vector2(0, 32), 6.2, 3.8, base, sock, out, true, false)
+				_draw_feline_leg(canvas, ff1, ff1 + Vector2(2, 16), ff1 + Vector2(4, 32), 5.6, 3.7, base, sock, out, true, false)
+			else:
+				# v7.0 Biomechanical F/E1/E2/E3 3-Segment Far Limbs + Smooth IK/FK Pose Blending!
+				var ev_lh := _eval_hildebrand_foot(0)
+				var ev_lf := _eval_hildebrand_foot(1)
+				var raw_lh := CatGaitController.solve_hind_3seg_bio(_hip_pos_for(0), ev_lh["pos"], float(ev_lh["stance_s"]), float(ev_lh["swing_u"]), true)
+				var su_lf: float = float(ev_lf["swing_u"])
+				var raw_lf := CatGaitController.solve_front_3seg_bio(_hip_pos_for(1), ev_lf["pos"], float(ev_lf["stance_s"]), su_lf, true)
+				var pts_lh := _limb_blender.blend_chain(0, raw_lh)
+				var pts_lf := _limb_blender.blend_chain(1, raw_lf)
+				_debug_leg_chains[0] = pts_lh
+				_debug_leg_chains[1] = pts_lf
+				_debug_leg_stance[0] = bool(ev_lh["is_stance"])
+				_debug_leg_stance[1] = bool(ev_lf["is_stance"])
+				var curl_lf := sin(clampf(su_lf / 0.78, 0.0, 1.0) * PI) if su_lf >= 0.0 else float(ev_lf.get("toe_off_roll", 0.0)) * 0.35
+				var roll_lh := float(ev_lh.get("toe_off_roll", 0.0)) * 0.45
+				_draw_digitigrade_leg(canvas, pts_lh, [6.4, 5.0, 3.5, 3.1], base, sock, out, roll_lh, false)
+				_draw_digitigrade_leg(canvas, pts_lf, [5.4, 4.2, 3.3, 3.0], base, sock, out, curl_lf, false)
+		"sun_sprawl":
+			var b0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-24, -10), Vector2(-34, -8), Vector2(-43, -5)))
+			var b1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(18, -10), Vector2(27, -7), Vector2(34, -5)))
+			_draw_digitigrade_leg(canvas, b0, [5.8, 4.8, 4.0, 3.5], base, sock, out, 0.0, false)
+			_draw_digitigrade_leg(canvas, b1, [5.2, 4.4, 3.8, 3.4], base, sock, out, 0.0, false)
+		"chase_tail_c":
+			_draw_feline_leg(canvas, Vector2(-20, -20), Vector2(-23, -12), Vector2(-20, -6), 6.0, 3.7, base, sock, out, false, false)
+			_draw_feline_leg(canvas, Vector2(14, -22), Vector2(16, -13), Vector2(17, -6), 5.4, 3.6, base, sock, out, false, false)
+		"climb_vertical":
+			var cf := sin(_gait_phase) * 8.5
+			var cb := sin(_gait_phase + PI * 0.85) * 7.5
+			_draw_feline_leg(canvas, Vector2(10, -50), Vector2(18, -54 + cf * 0.4), Vector2(21, -63 + cf), 5.4, 3.8, base, sock, out, true, false)
+			_draw_feline_leg(canvas, Vector2(2, -16), Vector2(-4, -12 + cb * 0.3), Vector2(16, -8 + cb), 6.2, 3.9, base, sock, out, true, false)
+		"belly_up":
+			if visual_pose == "bunny_kick":
+				var kick := sin(_time * 11.0) * 5.8
+				_draw_feline_leg(canvas, Vector2(-21, -22), Vector2(-17 + kick * 0.4, -31), Vector2(-9 + kick, -37 - absf(kick) * 0.4), 5.6, 3.8, base, sock, out, true, false)
+				_draw_feline_leg(canvas, Vector2(6, -22), Vector2(13, -31), Vector2(18, -28), 5.0, 3.6, base, sock, out, true, false)
+			else:
+				var w := sin(_time * 2.1) * 2.8
+				_draw_feline_leg(canvas, Vector2(-21, -22), Vector2(-24, -31 + w * 0.4), Vector2(-19 + w * 0.3, -36 + w), 5.4, 3.7, base, sock, out, true, false)
+				_draw_feline_leg(canvas, Vector2(6, -22), Vector2(7, -31 - w * 0.4), Vector2(10 - w * 0.3, -35 - w), 5.0, 3.6, base, sock, out, true, false)
+		"upright_scratch":
+			var rake := sin(_time * 7.2 + PI) * 8.5
+			_draw_feline_leg(canvas, Vector2(-14, -18), Vector2(-18, -10), Vector2(-15, -6), 6.6, 4.0, base, sock, out, false, false)
+			_draw_feline_leg(canvas, Vector2(11, -48), Vector2(23, -52 + rake * 0.5), Vector2(31, -58 + rake), 5.4, 4.0, base, sock, out, true, false)
+		"eat_lean":
+			# Tucked crouched far legs bracing neatly behind the food bowl!
+			_draw_feline_leg(canvas, Vector2(-22, -18), Vector2(-26, -10), Vector2(-20, -6), 6.2, 3.8, base, sock, out, false, false)
+			_draw_feline_leg(canvas, Vector2(17, -18), Vector2(20, -10), Vector2(21, -6), 5.4, 3.7, base, sock, out, false, false)
+		"litter_crouch":
+			_draw_feline_leg(canvas, Vector2(-20, -19), Vector2(-23, -11), Vector2(-20, -6), 6.2, 3.9, base, sock, out, false, false)
+			_draw_feline_leg(canvas, Vector2(18, -19), Vector2(20, -11), Vector2(20, -6), 5.5, 3.8, base, sock, out, false, false)
+		"sit":
+			# Sleek Bastet-style separated far hind paw AND far front leg smoothly blended via CatLimbBlender!
+			var sw_f: float = float(_body_profile.get("sit_slender", 1.0))
+			var s0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-16.0 * sw_f, -14.0), Vector2(-20.0 * sw_f, -9.0), Vector2(-19.0 * sw_f, -6.0)))
+			var s1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(15.5 * sw_f, -27.0), Vector2(17.5 * sw_f, -15.0), Vector2(17.5 * sw_f, -6.0)))
+			_draw_digitigrade_leg(canvas, s0, [5.4, 4.6, 4.0, 3.6], base, sock, out, 0.0, false)
+			_draw_digitigrade_leg(canvas, s1, [5.4, 4.6, 4.0, 3.6], base, sock, out, 0.0, false)
+		"stretch":
+			_draw_feline_leg(canvas, Vector2(-21, -30), Vector2(-25, -17), Vector2(-23, -7), 6.8, 4.0, base, sock, out, false, false)
+			_draw_feline_leg(canvas, Vector2(20, -16), Vector2(31, -10), Vector2(42, -7), 5.2, 3.8, base, sock, out, false, false)
+		"stalk":
+			_draw_feline_leg(canvas, Vector2(-23, -21), Vector2(-27, -12), Vector2(-24, -6), 6.6, 3.9, base, sock, out, false, false)
+			_draw_feline_leg(canvas, Vector2(21, -19), Vector2(26, -11), Vector2(30, -6), 5.4, 3.8, base, sock, out, false, false)
+		"scared":
+			_draw_feline_leg(canvas, Vector2(-22, -26), Vector2(-24, -15), Vector2(-24, -7), 6.2, 3.8, base, sock, out, false, false)
+			_draw_feline_leg(canvas, Vector2(20, -26), Vector2(22, -15), Vector2(23, -7), 5.6, 3.8, base, sock, out, false, false)
+		"picked_up":
+			var sw := sin(_time * 7.5) * 4.0
+			_draw_feline_leg(canvas, Vector2(-12, -4), Vector2(-15 + sw, 8), Vector2(-14 + sw * 1.3, 18), 6.0, 4.2, base, sock, out, true, false)
+
+## NEAR LIMBS: Clear 3/4 foreground separation (x = -10 back, x = +9 front; ankle y = -2)
+func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
+	var tp := _torso_pose_for(visual_pose)
+	var base := _coat_color("base_color", "#F59E42")
+	var belly := _paw_fill_color()
+	var out := _warm_outline_color()
+
+	match tp:
+		"walk":
+			if visual_pose == "falling":
+				var nh2 := _hip_pos_for(2)
+				var nf3 := _hip_pos_for(3)
+				_draw_feline_leg(canvas, nh2, nh2 + Vector2(-1, 16), nh2 + Vector2(1, 33), 6.6, 4.0, base, belly, out, true, true)
+				_draw_feline_leg(canvas, nf3, nf3 + Vector2(2, 16), nf3 + Vector2(4, 33), 6.0, 3.9, base, belly, out, true, true)
+			else:
+				# v7.0 Biomechanical F/E1/E2/E3 3-Segment Near Limbs + Smooth IK/FK Pose Blending!
+				var ev_rh := _eval_hildebrand_foot(2)
+				var ev_rf := _eval_hildebrand_foot(3)
+				var raw_rh := CatGaitController.solve_hind_3seg_bio(_hip_pos_for(2), ev_rh["pos"], float(ev_rh["stance_s"]), float(ev_rh["swing_u"]), false)
+				var su_rf: float = float(ev_rf["swing_u"])
+				var raw_rf := CatGaitController.solve_front_3seg_bio(_hip_pos_for(3), ev_rf["pos"], float(ev_rf["stance_s"]), su_rf, false)
+				var pts_rh := _limb_blender.blend_chain(2, raw_rh)
+				var pts_rf := _limb_blender.blend_chain(3, raw_rf)
+				_debug_leg_chains[2] = pts_rh
+				_debug_leg_chains[3] = pts_rf
+				_debug_leg_stance[2] = bool(ev_rh["is_stance"])
+				_debug_leg_stance[3] = bool(ev_rf["is_stance"])
+				var curl_rf := sin(clampf(su_rf / 0.78, 0.0, 1.0) * PI) if su_rf >= 0.0 else float(ev_rf.get("toe_off_roll", 0.0)) * 0.35
+				var roll_rh := float(ev_rh.get("toe_off_roll", 0.0)) * 0.45
+				_draw_digitigrade_leg(canvas, pts_rh, [6.8, 5.4, 3.7, 3.3], base, belly, out, roll_rh, true)
+				_draw_digitigrade_leg(canvas, pts_rf, [5.8, 4.5, 3.5, 3.2], base, belly, out, curl_rf, true)
+		"sun_sprawl":
+			var bn2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-18, -9), Vector2(-28, -5), Vector2(-38, -2)))
+			var bn3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(14, -9), Vector2(22, -4), Vector2(28, -2)))
+			_draw_digitigrade_leg(canvas, bn2, [6.2, 5.0, 4.2, 3.7], base, belly, out, 0.0, true)
+			_draw_digitigrade_leg(canvas, bn3, [5.6, 4.6, 4.0, 3.6], base, belly, out, 0.0, true)
+		"chase_tail_c":
+			# Target-Driven 2-Bone IK Near Front Paw physically reaching for live tail tip!
+			_draw_feline_leg(canvas, Vector2(-12, -20), Vector2(-14, -10), Vector2(-11, -2), 6.4, 3.8, base, belly, out, false, true)
+			var paw_tgt: Vector2 = _tail_chase_state.get("paw_target", Vector2(-10.0, -34.0))
+			var sh_p := Vector2(8.0, -28.0)
+			var elb_p := CatGaitController.solve_two_bone_ik(sh_p, paw_tgt, 13.0, 13.5, -1.0)
+			_draw_feline_leg(canvas, sh_p, elb_p, paw_tgt, 5.6, 3.8, base, belly, out, true, true)
+		"climb_vertical":
+			var cf := sin(_gait_phase + PI) * 8.5
+			var cb := sin(_gait_phase + PI * 1.85) * 7.5
+			_draw_feline_leg(canvas, Vector2(5, -47), Vector2(13, -51 + cf * 0.4), Vector2(18, -60 + cf), 5.8, 4.0, base, belly, out, true, true)
+			_draw_feline_leg(canvas, Vector2(-3, -17), Vector2(-9, -12 + cb * 0.3), Vector2(12, -5 + cb), 6.6, 4.1, base, belly, out, true, true)
+		"belly_up":
+			canvas.draw_colored_polygon(_ellipse_points(Vector2(-3, -14), 17.5, 7.2, 16), _coat_color("belly_color", "#FFF6EB"))
+			if visual_pose == "bunny_kick":
+				var kick_n := sin(_time * 11.0 + PI) * 5.8
+				_draw_feline_leg(canvas, Vector2(-13, -18), Vector2(-9 + kick_n * 0.4, -29), Vector2(-1 + kick_n, -35 - absf(kick_n) * 0.4), 5.8, 3.8, base, belly, out, true, true)
+				_draw_feline_leg(canvas, Vector2(1, -18), Vector2(9, -29), Vector2(15, -26), 5.2, 3.7, base, belly, out, true, true)
+			else:
+				var w := sin(_time * 2.1 + PI) * 2.8
+				_draw_feline_leg(canvas, Vector2(-13, -18), Vector2(-15, -28 + w * 0.4), Vector2(-11 + w * 0.3, -33 + w), 5.6, 3.8, base, belly, out, true, true)
+				_draw_feline_leg(canvas, Vector2(-1, -18), Vector2(0, -28 - w * 0.4), Vector2(4 - w * 0.3, -32 - w), 5.2, 3.7, base, belly, out, true, true)
+
+		"upright_scratch":
+			var rake := sin(_time * 7.2) * 8.5
+			_draw_feline_leg(canvas, Vector2(-4, -19), Vector2(-7, -10), Vector2(-2, -2), 7.2, 4.3, base, belly, out, false, true)
+			_draw_feline_leg(canvas, Vector2(6, -48), Vector2(19, -52 + rake * 0.5), Vector2(28, -58 + rake), 5.8, 4.2, base, belly, out, true, true)
+
+		"eat_lean":
+			# Folded crouching near hind haunch + front paw braced steadily beside the dish!
+			_draw_feline_leg(canvas, Vector2(-13, -16), Vector2(-17, -8), Vector2(-9, -2), 6.8, 4.0, base, belly, out, false, true)
+			_draw_feline_leg(canvas, Vector2(9, -18), Vector2(13, -9), Vector2(15, -2), 5.8, 3.9, base, belly, out, false, true)
+
+		"litter_crouch":
+			var dig := sin(_time * 6.2) * 6.5
+			_draw_feline_leg(canvas, Vector2(-9, -18), Vector2(-11, -10), Vector2(-9, -2), 6.8, 4.1, base, belly, out, false, true)
+			_draw_feline_leg(canvas, Vector2(9, -18), Vector2(13 + dig * 0.4, -11), Vector2(16 + dig, -2), 5.8, 4.0, base, belly, out, false, true)
+
+		"sit":
+			# Curved folded near hind haunch + clearly separated near hind paw & near front leg!
+			var haunch := _ellipse_points(Vector2(-10, -13), 13.5, 10.2, 18)
+			canvas.draw_colored_polygon(haunch, base)
+			canvas.draw_arc(Vector2(-10, -13), 11.5, PI * 0.62, PI * 1.48, 12, out, 2.1, true)
+			if visual_pose == "scratch_ear":
+				var sc := sin(_time * 9.2) * 3.5
+				_draw_feline_leg(canvas, Vector2(-8, -16), Vector2(-4, -34 + sc * 0.5), Vector2(1, -48 + sc), 6.2, 4.0, base, belly, out, true, true)
+			else:
+				_draw_feline_leg(canvas, Vector2(-11, -9), Vector2(-7, -4.5), Vector2(-4, -2.5), 5.4, 4.0, base, belly, out, false, true)
+
+			if visual_pose == "groom" or visual_pose == "face_wash":
+				var wa := _time * 3.0
+				var paw_p := Vector2(12.0 + cos(wa) * 5.2, -54.0 + sin(wa) * 6.0)
+				_draw_feline_leg(canvas, Vector2(7, -34), Vector2(17, -44 + sin(wa) * 2.2), paw_p, 5.4, 3.8, base, belly, out, true, true)
+			elif visual_pose == "watch_fish":
+				var tap := maxf(0.0, sin(_time * 2.5))
+				if tap > 0.3:
+					_draw_feline_leg(canvas, Vector2(6, -30), Vector2(19, -34 - tap * 5.5), Vector2(28, -36 - tap * 7.2), 5.6, 4.0, base, belly, out, true, true)
+				else:
+					_draw_feline_leg(canvas, Vector2(6, -28), Vector2(7, -15), Vector2(7, -2), 5.8, 4.1, base, belly, out, false, true)
+			elif visual_pose == "play_yarn":
+				var swat := sin(_time * 4.4) * 8.0
+				_draw_feline_leg(canvas, Vector2(6, -28), Vector2(15 + swat * 0.4, -18), Vector2(22 + swat, -4), 5.8, 4.1, base, belly, out, false, true)
+				var yb := Vector2(36.0 + swat * 1.1, -9.0)
+				canvas.draw_circle(yb, 7.2, Color("#FB7185"))
+				canvas.draw_arc(yb, 7.2, 0, TAU, 14, out, 1.6, true)
+			elif visual_pose == "box_tussle":
+				var bap := sin(_time * 7.2) * 8.0
+				_draw_feline_leg(canvas, Vector2(6, -30), Vector2(16, -34 + bap * 0.4), Vector2(24, -32 + bap), 5.6, 4.0, base, belly, out, false, true)
+			elif visual_pose == "knead":
+				var kn := absf(sin(_time * 3.2)) * 5.0
+				_draw_feline_leg(canvas, Vector2(6, -28), Vector2(8, -15 - kn), Vector2(10, -3 - kn), 5.8, 4.1, base, belly, out, false, true)
+			else:
+				_draw_feline_leg(canvas, Vector2(6, -28), Vector2(7, -15), Vector2(7, -2), 5.8, 4.1, base, belly, out, false, true)
+
+		"loaf":
+			for px: float in [8.0, 20.0]:
+				var nub := _ellipse_points(Vector2(px, -4.5), 6.4, 4.0, 12)
+				canvas.draw_colored_polygon(nub, belly)
+				canvas.draw_arc(Vector2(px, -4.5), 5.6, -0.1 * PI, 1.05 * PI, 10, out, 2.0, true)
+
+		"sleep":
+			var paw := _ellipse_points(Vector2(19, -5.5), 7.2, 4.2, 12)
+			canvas.draw_colored_polygon(paw, belly)
+			canvas.draw_polyline(paw + PackedVector2Array([paw[0]]), out, 2.0, true)
+
+		"stretch":
+			_draw_feline_leg(canvas, Vector2(-10, -32), Vector2(-12, -16), Vector2(-10, -2), 7.4, 4.3, base, belly, out, false, true)
+			_draw_feline_leg(canvas, Vector2(10, -17), Vector2(21, -9), Vector2(32, -2), 5.6, 4.0, base, belly, out, false, true)
+
+		"stalk":
+			_draw_feline_leg(canvas, Vector2(-11, -20), Vector2(-14, -10), Vector2(-10, -2), 7.2, 4.1, base, belly, out, false, true)
+			_draw_feline_leg(canvas, Vector2(10, -18), Vector2(16, -9), Vector2(20, -2), 5.8, 4.0, base, belly, out, false, true)
+
+		"scared":
+			_draw_feline_leg(canvas, Vector2(-10, -26), Vector2(-11, -14), Vector2(-11, -2), 6.8, 4.0, base, belly, out, false, true)
+			_draw_feline_leg(canvas, Vector2(10, -26), Vector2(12, -14), Vector2(13, -2), 6.0, 4.0, base, belly, out, false, true)
+
+		"picked_up":
+			var sw := -sin(_time * 7.5) * 4.0
+			_draw_feline_leg(canvas, Vector2(-10, -45), Vector2(-15, -33), Vector2(-13, -24), 5.2, 3.8, base, belly, out, true, true)
+			_draw_feline_leg(canvas, Vector2(10, -45), Vector2(15, -33), Vector2(13, -24), 5.2, 3.8, base, belly, out, true, true)
+			_draw_feline_leg(canvas, Vector2(10, -4), Vector2(13 + sw, 8), Vector2(12 + sw * 1.3, 18), 6.4, 4.2, base, belly, out, true, true)
+
+		"box":
+			var peek_paw := sin(_time * 1.9) * 2.5
+			for side: float in [-1.0, 1.0]:
+				var px: float = side * 15.0
+				var p := _ellipse_points(Vector2(px, -36.0 + peek_paw * 0.4), 6.6, 4.8, 12)
+				canvas.draw_colored_polygon(p, belly)
+				canvas.draw_polyline(p + PackedVector2Array([p[0]]), out, 2.0, true)
+				canvas.draw_line(Vector2(px - 2.0, -34.0 + peek_paw * 0.4), Vector2(px - 2.0, -31.5 + peek_paw * 0.4), out, 1.2)
+				canvas.draw_line(Vector2(px + 2.0, -34.0 + peek_paw * 0.4), Vector2(px + 2.0, -31.5 + peek_paw * 0.4), out, 1.2)
+
+	# Subtle warm under-chin depth shadow + neck accessories
+	if tp != "sleep" and tp != "box" and tp != "belly_up":
+		var neck := Vector2(10, -44)
+		if tp == "walk":
+			neck = Vector2(21, -42.5)
+		elif tp in ["stalk", "stretch", "eat_lean"]:
+			neck = Vector2(21, -37)
+		elif tp == "upright_scratch":
+			neck = Vector2(8, -56)
+		elif tp == "climb_vertical":
+			neck = Vector2(0, -54)
+		elif tp == "picked_up":
+			neck = Vector2(0, -56)
+		elif tp == "loaf":
+			neck = Vector2(16, -27)
+		elif tp == "typing":
+			neck = Vector2(0, -44)
+		canvas.draw_colored_polygon(_ellipse_points(neck + Vector2(0, 2), 11.0, 4.2, 12), Color(0.18, 0.10, 0.08, 0.12))
+		_draw_neck_accessory(canvas, neck)
+
+func _draw_neck_accessory(canvas: Node2D, neck: Vector2) -> void:
+	if accessories.has("red_bell"):
+		canvas.draw_line(neck + Vector2(-11, 0), neck + Vector2(11, 2), Color("#EF4444"), 4.2, true)
+		canvas.draw_circle(neck + Vector2(3, 6), 4.4, Color("#FACC15"))
+		canvas.draw_arc(neck + Vector2(3, 6), 4.4, 0, TAU, 14, Color("#A16207"), 1.3, true)
+	elif accessories.has("bow_tie"):
+		canvas.draw_colored_polygon(PackedVector2Array([neck + Vector2(2, 2), neck + Vector2(-9, -3), neck + Vector2(-9, 7)]), Color("#E11D48"))
+		canvas.draw_colored_polygon(PackedVector2Array([neck + Vector2(2, 2), neck + Vector2(13, -3), neck + Vector2(13, 7)]), Color("#E11D48"))
+		canvas.draw_circle(neck + Vector2(2, 2), 3.3, Color("#9F1239"))
+	elif accessories.has("blue_scarf"):
+		canvas.draw_rect(Rect2(neck + Vector2(-13, -2), Vector2(26, 7.5)), Color("#38BDF8"), true)
+		canvas.draw_rect(Rect2(neck + Vector2(4, 3), Vector2(7.5, 13)), Color("#0284C7"), true)
+
+func _draw_tail_art(canvas: Node2D) -> void:
+	if not _tail_fill.visible or _tail_pts.size() < 7:
+		return
+	var coat: Dictionary = skin_dict.get("coat", {})
+	var art_id := str(skin_dict.get("art_overlay", ""))
+	if art_id == "cyber_egyptian":
+		var cyan := Color("#2AF5E4")
+		for ring_cfg in [[3, 0.85, 2.4], [4, 0.62, 2.0]]:
+			var idx: int = int(ring_cfg[0])
+			var p_prev := _tail_pts[idx - 1]
+			var p_cur := _tail_pts[idx]
+			var p_next := _tail_pts[idx + 1]
+			var dir := (p_next - p_prev).normalized()
+			if dir.length_squared() < 0.01:
+				dir = Vector2.RIGHT
+			var perp := Vector2(-dir.y, dir.x) * (_tail_fill.width * 0.48)
+			canvas.draw_line(p_cur - perp, p_cur + perp, Color(cyan.r, cyan.g, cyan.b, float(ring_cfg[1])), float(ring_cfg[2]), true)
+	if coat.has("tail_tip_color"):
+		var tip_col := Color(str(coat["tail_tip_color"]))
+		var p5 := _tail_pts[5]
+		var p6 := _tail_pts[6]
+		var r5 := _tail_fill.width * 0.42
+		var r6 := _tail_fill.width * 0.30
+		_draw_tapered_segment(canvas, p5, p6, r5, r6, tip_col, true, true)
+
+func _draw_torso_art(canvas: Node2D) -> void:
+	if str(skin_dict.get("art_overlay", "")) != "cyber_egyptian":
+		return
+	var tp := _torso_pose_for(visual_pose)
+	if tp in ["box", "sleep"]:
+		return
+	var gold := Color("#E9B24A")
+	var cyan := Color("#2AF5E4")
+	var ink := Color("#0E0F16", 0.48)
+	var jewel := Color("#FFD879")
+
+	# Side-profile walking/running/stalking layout: golden collar wraps around front neck/chest,
+	# cyan PCB circuits flow cleanly along the horizontal flank (100% inside somatotype torso!)
+	if tp in ["walk", "eat_lean", "stalk", "stretch"]:
+		var tlen_a: float = float(_body_profile.get("torso_len", 1.0)) if tp == "walk" else 1.0
+		var llen_a: float = float(_body_profile.get("leg_len", 1.0)) if tp == "walk" else 1.0
+		var ys := (-7.5 - (llen_a - 1.0) * 14.0) if tp == "walk" else 0.0
+		var xs := tlen_a
+		var col_poly := PackedVector2Array([
+			Vector2(14.0 * xs, -42.5 + ys), Vector2(25.0 * xs, -40.5 + ys), Vector2(28.5 * xs, -34.0 + ys),
+			Vector2(24.0 * xs, -27.5 + ys), Vector2(15.5 * xs, -30.0 + ys), Vector2(11.5 * xs, -36.5 + ys)
+		])
+		canvas.draw_colored_polygon(col_poly, gold)
+		canvas.draw_polyline(PackedVector2Array([Vector2(14.0 * xs, -42.5 + ys), Vector2(25.0 * xs, -40.5 + ys), Vector2(28.5 * xs, -34.0 + ys)]), Color(cyan.r, cyan.g, cyan.b, 0.92), 1.4, true)
+		canvas.draw_line(Vector2(14.5 * xs, -37.5 + ys), Vector2(24.5 * xs, -34.0 + ys), ink, 1.0, true)
+		var g_c := Vector2(21.5 * xs, -33.8 + ys)
+		var g_hex := PackedVector2Array([
+			g_c + Vector2(0.0, -3.0), g_c + Vector2(2.6, -1.5), g_c + Vector2(2.6, 1.5),
+			g_c + Vector2(0.0, 3.0), g_c + Vector2(-2.6, 1.5), g_c + Vector2(-2.6, -1.5)
+		])
+		canvas.draw_colored_polygon(g_hex, Color(cyan.r, cyan.g, cyan.b, 0.95))
+		canvas.draw_circle(g_c, 1.2, jewel)
+		# Sleek horizontal flank PCB circuit traces & glowing cyber nodes
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(10.0 * xs, -35.0 + ys), Vector2(-4.0 * xs, -35.0 + ys), Vector2(-11.0 * xs, -31.5 + ys), Vector2(-23.5 * xs, -31.5 + ys)
+		]), Color(cyan.r, cyan.g, cyan.b, 0.82), 1.35, true)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(7.5 * xs, -29.0 + ys), Vector2(-6.5 * xs, -29.0 + ys), Vector2(-12.5 * xs, -26.0 + ys), Vector2(-21.5 * xs, -26.0 + ys)
+		]), Color(cyan.r, cyan.g, cyan.b, 0.58), 1.15, true)
+		canvas.draw_rect(Rect2(Vector2(-25.8 * xs, -32.8 + ys), Vector2(2.6, 2.6)), Color(cyan.r, cyan.g, cyan.b, 0.72), true)
+		canvas.draw_rect(Rect2(Vector2(-16.5 * xs, -37.2 + ys), Vector2(2.2, 2.2)), Color(cyan.r, cyan.g, cyan.b, 0.55), true)
+		return
+
+	if tp == "climb_vertical":
+		# Side-profile vertical wall-clinging collar & spine PCB traces
+		var cc := PackedVector2Array([
+			Vector2(-7.0, -51.0), Vector2(9.5, -52.0), Vector2(11.5, -45.5), Vector2(-6.5, -44.5)
+		])
+		canvas.draw_colored_polygon(cc, gold)
+		canvas.draw_line(Vector2(-7.0, -51.0), Vector2(9.5, -52.0), Color(cyan.r, cyan.g, cyan.b, 0.92), 1.4, true)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(-2.0, -42.0), Vector2(-2.0, -30.0), Vector2(-7.0, -24.0), Vector2(-7.0, -14.0)
+		]), Color(cyan.r, cyan.g, cyan.b, 0.82), 1.35, true)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(4.0, -42.0), Vector2(4.0, -28.0), Vector2(0.0, -22.0), Vector2(0.0, -13.0)
+		]), Color(cyan.r, cyan.g, cyan.b, 0.58), 1.15, true)
+		canvas.draw_rect(Rect2(Vector2(-11.0, -34.0), Vector2(2.6, 2.6)), Color(cyan.r, cyan.g, cyan.b, 0.70), true)
+		return
+
+	if tp == "sun_sprawl":
+		# Relaxed side-lying basking collar hugging right shoulder + horizontal flank PCB circuits (100% inside silhouette!)
+		var sc_poly := PackedVector2Array([
+			Vector2(10.0, -21.0), Vector2(19.0, -19.5), Vector2(22.5, -13.0),
+			Vector2(19.0, -6.5), Vector2(11.5, -8.0), Vector2(8.5, -15.0)
+		])
+		canvas.draw_colored_polygon(sc_poly, gold)
+		canvas.draw_polyline(PackedVector2Array([Vector2(10.0, -21.0), Vector2(19.0, -19.5), Vector2(22.5, -13.0)]), Color(cyan.r, cyan.g, cyan.b, 0.90), 1.3, true)
+		canvas.draw_line(Vector2(10.5, -15.5), Vector2(19.5, -13.0), ink, 0.95, true)
+		var sg_c := Vector2(16.2, -13.2)
+		canvas.draw_circle(sg_c, 2.3, Color(cyan.r, cyan.g, cyan.b, 0.95))
+		canvas.draw_circle(sg_c, 1.0, jewel)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(7.0, -16.5), Vector2(-5.0, -16.5), Vector2(-11.0, -13.0), Vector2(-23.0, -13.0)
+		]), Color(cyan.r, cyan.g, cyan.b, 0.80), 1.3, true)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(5.5, -11.0), Vector2(-7.0, -11.0), Vector2(-12.0, -8.0), Vector2(-21.0, -8.0)
+		]), Color(cyan.r, cyan.g, cyan.b, 0.56), 1.1, true)
+		canvas.draw_rect(Rect2(Vector2(-25.2, -14.2), Vector2(2.4, 2.4)), Color(cyan.r, cyan.g, cyan.b, 0.72), true)
+		return
+
+	if tp == "chase_tail_c":
+		# Curled C-crouch profile collar & flank PCB circuits snugly inside crouched curve
+		var ct_poly := PackedVector2Array([
+			Vector2(4.0, -39.0), Vector2(14.0, -37.0), Vector2(18.5, -30.5),
+			Vector2(14.5, -24.5), Vector2(6.5, -26.5), Vector2(2.5, -33.0)
+		])
+		canvas.draw_colored_polygon(ct_poly, gold)
+		canvas.draw_polyline(PackedVector2Array([Vector2(4.0, -39.0), Vector2(14.0, -37.0), Vector2(18.5, -30.5)]), Color(cyan.r, cyan.g, cyan.b, 0.90), 1.3, true)
+		canvas.draw_line(Vector2(5.0, -34.0), Vector2(15.0, -30.5), ink, 0.95, true)
+		var cg_c := Vector2(12.0, -30.8)
+		canvas.draw_circle(cg_c, 2.3, Color(cyan.r, cyan.g, cyan.b, 0.95))
+		canvas.draw_circle(cg_c, 1.0, jewel)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(1.5, -34.0), Vector2(-8.0, -34.0), Vector2(-13.5, -29.5), Vector2(-20.5, -29.5)
+		]), Color(cyan.r, cyan.g, cyan.b, 0.80), 1.3, true)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(0.5, -28.0), Vector2(-9.0, -28.0), Vector2(-13.5, -24.0), Vector2(-19.0, -24.0)
+		]), Color(cyan.r, cyan.g, cyan.b, 0.56), 1.1, true)
+		canvas.draw_rect(Rect2(Vector2(-22.2, -30.8), Vector2(2.4, 2.4)), Color(cyan.r, cyan.g, cyan.b, 0.72), true)
+		return
+
+	# Map Egyptian royal collar, Ankh & cyber PCB circuits cleanly onto upright/seated torso poses!
+	var center := Vector2(1.0, -28.0)
+	var sx := 1.0
+	var sy := 1.0
+	var rot := 0.0
+	match tp:
+		"sit", "typing":
+			var sit_w_a: float = float(_body_profile.get("sit_slender", 1.0))
+			var nlen_a: float = float(_body_profile.get("neck_len", 1.0))
+			center = Vector2(0.0, -31.5 - (nlen_a - 1.0) * 9.0)
+			sx = 0.84 * sit_w_a
+			sy = 0.96
+		"loaf":
+			center = Vector2(3.0, -16.5)
+			sx = 0.98
+			sy = 0.58
+		"upright_scratch":
+			center = Vector2(4.0, -38.0)
+			sx = 0.88
+			sy = 1.0
+		"climb_vertical", "picked_up":
+			center = Vector2(0.0, -33.0)
+			sx = 0.82
+			sy = 0.94
+		"belly_up":
+			center = Vector2(-2.0, -13.0)
+			sx = 0.86
+			sy = 0.45
+		"scared":
+			center = Vector2(0.0, -36.0)
+			sx = 0.90
+			sy = 0.74
+
+	var xform := func(pt: Vector2) -> Vector2:
+		var scaled := Vector2(pt.x * sx, pt.y * sy)
+		if absf(rot) > 0.001:
+			scaled = scaled.rotated(rot)
+		return center + scaled
+
+	# 1. Full-width Golden Egyptian Broad Collar (Usekh) matching Image #1 seamlessly across neck/shoulders!
+	var collar_top: Array[Vector2] = [
+		xform.call(Vector2(-18.5, -20.5)),
+		xform.call(Vector2(-9.0, -18.5)),
+		xform.call(Vector2(0.0, -17.8)),
+		xform.call(Vector2(9.0, -18.5)),
+		xform.call(Vector2(18.5, -20.5))
+	]
+	var collar_bot: Array[Vector2] = [
+		xform.call(Vector2(19.5, -11.5)),
+		xform.call(Vector2(9.5, -9.2)),
+		xform.call(Vector2(0.0, -8.5)),
+		xform.call(Vector2(-9.5, -9.2)),
+		xform.call(Vector2(-19.5, -11.5))
+	]
+	var collar_poly := PackedVector2Array()
+	for pt in collar_top:
+		collar_poly.append(pt)
+	for pt in collar_bot:
+		collar_poly.append(pt)
+	canvas.draw_colored_polygon(collar_poly, gold)
+	# Subtle cyan collar rim + 3 crisp dark horizontal engraved tiers
+	canvas.draw_polyline(PackedVector2Array(collar_top), Color(cyan.r, cyan.g, cyan.b, 0.85), 1.3, true)
+	for tier_off: float in [2.6, 5.2, 7.6]:
+		var tier_pts := PackedVector2Array([
+			xform.call(Vector2(-17.8, -19.8 + tier_off)),
+			xform.call(Vector2(0.0, -17.2 + tier_off)),
+			xform.call(Vector2(17.8, -19.8 + tier_off))
+		])
+		canvas.draw_polyline(tier_pts, Color(ink.r, ink.g, ink.b, 0.36), 0.9, true)
+
+	# 2. Hexagonal Cyan Chest Gem + Warm Golden Jewel Core centered on collar bottom
+	var gem_c: Vector2 = xform.call(Vector2(0.0, -10.8))
+	var hex := PackedVector2Array([
+		gem_c + Vector2(0.0, -3.5), gem_c + Vector2(3.1, -1.6), gem_c + Vector2(3.1, 1.6),
+		gem_c + Vector2(0.0, 3.5), gem_c + Vector2(-3.1, 1.6), gem_c + Vector2(-3.1, -1.6)
+	])
+	canvas.draw_colored_polygon(hex, Color(cyan.r, cyan.g, cyan.b, 0.96))
+	canvas.draw_circle(gem_c, 1.35, jewel)
+
+	# 3. Clean Glowing Neon Cyan Ankh (☥) centered on obsidian chest (exact Image #1 focal emblem!)
+	var ankh_loop_c: Vector2 = xform.call(Vector2(0.0, -2.5))
+	canvas.draw_arc(ankh_loop_c, 3.0, 0.0, TAU, 16, Color(cyan.r, cyan.g, cyan.b, 0.94), 1.55, true)
+	canvas.draw_line(xform.call(Vector2(0.0, 0.5)), xform.call(Vector2(0.0, 12.2)), Color(cyan.r, cyan.g, cyan.b, 0.94), 1.55, true)
+	canvas.draw_line(xform.call(Vector2(-5.4, 5.2)), xform.call(Vector2(5.4, 5.2)), Color(cyan.r, cyan.g, cyan.b, 0.94), 1.55, true)
+
+	# 4. Crisp Twin Symmetrical Cyber PCB Circuit Traces down left/right flanks
+	for side: float in [-1.0, 1.0]:
+		var inner_trace := PackedVector2Array([
+			xform.call(Vector2(side * 9.5, -7.5)),
+			xform.call(Vector2(side * 9.5, 4.5)),
+			xform.call(Vector2(side * 15.0, 10.2)),
+			xform.call(Vector2(side * 15.0, 18.0))
+		])
+		canvas.draw_polyline(inner_trace, Color(cyan.r, cyan.g, cyan.b, 0.80), 1.35, true)
+		var outer_trace := PackedVector2Array([
+			xform.call(Vector2(side * 15.8, -6.5)),
+			xform.call(Vector2(side * 15.8, 2.0)),
+			xform.call(Vector2(side * 19.8, 6.8)),
+			xform.call(Vector2(side * 19.8, 14.5))
+		])
+		canvas.draw_polyline(outer_trace, Color(cyan.r, cyan.g, cyan.b, 0.52), 1.1, true)
+
+func _draw_head_art(canvas: Node2D) -> void:
+	if str(skin_dict.get("art_overlay", "")) != "cyber_egyptian":
+		return
+	var sil: Dictionary = skin_dict.get("silhouette", {})
+	var hs := clampf(float(sil.get("head_scale", 1.0)), 0.88, 1.15)
+	var ear_sz := clampf(float(sil.get("ear_size", 1.0)), 0.85, 1.38)
+	var ear_pt := clampf(float(sil.get("ear_pointiness", 1.0)), 0.85, 1.45)
+	var gold := Color("#E9B24A")
+	var cyan := Color("#2AF5E4")
+	var ink := Color("#0E0F16", 0.92)
+
+	# 1. Subtle Golden Pharaoh Ear Tips aligned to harmonized 0.85x sleek dome head + 2.5D reverse ear parallax!
+	var s_hs := hs * 0.85
+	var ear_px := -_head_look_25d.x * 1.4
+	var etip_y := (-18.5 - 12.2 * ear_sz * (0.88 + 0.12 * ear_pt)) * 0.85
+	var etip_x := 18.8 * s_hs
+	for side: float in [-1.0, 1.0]:
+		var ear_cap := PackedVector2Array([
+			Vector2(side * (etip_x - 2.1) + ear_px, etip_y + 5.6),
+			Vector2(side * (etip_x - 0.1) + ear_px, etip_y + 0.9),
+			Vector2(side * (etip_x + 1.2) + ear_px, etip_y + 6.2)
+		])
+		canvas.draw_colored_polygon(ear_cap, gold)
+
+	# 2. Clipped Golden Egyptian Nemes Crown across harmonized upper dome
+	var crown := PackedVector2Array([
+		Vector2(-24.8 * s_hs, -5.2 * s_hs),
+		Vector2(-21.8 * s_hs, -13.0 * s_hs),
+		Vector2(-11.0 * s_hs, -18.0 * s_hs),
+		Vector2(0.0, -19.2 * s_hs),
+		Vector2(11.0 * s_hs, -18.0 * s_hs),
+		Vector2(21.8 * s_hs, -13.0 * s_hs),
+		Vector2(24.8 * s_hs, -5.2 * s_hs),
+		Vector2(13.5 * s_hs, -7.8 * s_hs),
+		Vector2(0.0, -9.8 * s_hs),
+		Vector2(-13.5 * s_hs, -7.8 * s_hs)
+	])
+	canvas.draw_colored_polygon(crown, gold)
+	canvas.draw_polyline(PackedVector2Array([
+		Vector2(-24.0 * s_hs, -5.4 * s_hs), Vector2(-12.5 * s_hs, -7.9 * s_hs),
+		Vector2(0.0, -9.9 * s_hs), Vector2(12.5 * s_hs, -7.9 * s_hs), Vector2(24.0 * s_hs, -5.4 * s_hs)
+	]), Color(ink.r, ink.g, ink.b, 0.72), 1.0, true)
+
+	# 3. Forehead Eye of Horus Emblem with 2.5D spherical head parallax!
+	var f_off := Vector2(_head_look_25d.x * 2.4, _head_look_25d.y * 1.3)
+	var brow := PackedVector2Array([
+		Vector2(-6.8, -14.5) + f_off, Vector2(-3.2, -15.6) + f_off, Vector2(0.0, -15.9) + f_off, Vector2(3.2, -15.6) + f_off, Vector2(6.8, -14.5) + f_off
+	])
+	canvas.draw_polyline(brow, ink, 1.3, true)
+	var horus_ring := _ellipse_points(Vector2(0.0, -11.7) + f_off, 4.4, 2.3, 16)
+	canvas.draw_polyline(horus_ring + PackedVector2Array([horus_ring[0]]), ink, 1.3, true)
+	canvas.draw_circle(Vector2(0.0, -11.7) + f_off, 2.0, Color(cyan.r, cyan.g, cyan.b, 0.98))
+	canvas.draw_polyline(PackedVector2Array([
+		Vector2(0.0, -9.3) + f_off, Vector2(0.0, -7.2) + f_off, Vector2(-1.2, -6.1) + f_off, Vector2(-1.9, -5.6) + f_off
+	]), ink, 1.05, true)
+
+	# 4. Sleek Cyber-Egyptian Winged Temple Accents & Subtle Vertical Nose Bridge
+	for side: float in [-1.0, 1.0]:
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(side * 13.4, -1.6) + f_off * 0.65, Vector2(side * 17.4, -3.5) + f_off * 0.45, Vector2(side * 20.6, -6.0) + f_off * 0.25
+		]), Color(cyan.r, cyan.g, cyan.b, 0.94), 1.45, true)
+		canvas.draw_polyline(PackedVector2Array([
+			Vector2(side * 12.8, -3.6) + f_off * 0.65, Vector2(side * 16.6, -5.4) + f_off * 0.45, Vector2(side * 19.8, -7.6) + f_off * 0.25
+		]), Color(gold.r, gold.g, gold.b, 0.78), 0.9, true)
+	canvas.draw_line(Vector2(0.0, -6.4) + f_off, Vector2(0.0, 3.0) + f_off, Color(gold.r, gold.g, gold.b, 0.65), 1.05, true)
+
+# --- 18 Expressive 2.5D Spherical-Perspective Feline Faces ---
+
+func _draw_face_and_headgear(canvas: Node2D) -> void:
+	var coat: Dictionary = skin_dict.get("coat", {})
+	var sil: Dictionary = skin_dict.get("silhouette", {})
+	var out := _warm_outline_color()
+	var nose := _coat_color("nose_color", "#F28BA8")
+	var mouth_col := Color(str(coat.get("mouth_color", ""))) if coat.has("mouth_color") else out
+	var ear_in := _coat_color("ear_inner_color", "#F8BBD0")
+	var eye_l := _coat_color("eye_left_color", "#10B981")
+	var eye_r := _coat_color("eye_right_color", "#10B981")
+	var ear_style := str(sil.get("ear_style", "pointed"))
+	var hs := clampf(float(sil.get("head_scale", 1.0)), 0.88, 1.15) * 0.85
+	var ear_sz := clampf(float(sil.get("ear_size", 1.0)), 0.85, 1.38)
+	var ear_pt := clampf(float(sil.get("ear_pointiness", 1.0)), 0.85, 1.45)
+	var is_cyber := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
+
+	# 2.5D Spherical Head Parallax offsets (KuroCat / Live2D projection!)
+	var p25 := Vector2(_head_look_25d.x * 3.1, _head_look_25d.y * 1.9)
+	var ear_px := -_head_look_25d.x * 1.4
+	var ear_flat_y := maxf(0.0, _ear_mood) * 4.5 # Airplane ears flatten outward/down!
+
+	if ear_style != "folded":
+		var lt := _ear_l_twitch * 2.0 + clampf(-_radar_ear_bias * 1.4, -1.2, 1.4) + _facial_layer.ear_angle_l * 0.22
+		var rt := _ear_r_twitch * 2.0 + clampf(_radar_ear_bias * 1.4, -1.2, 1.4) + _facial_layer.ear_angle_r * 0.22
+		var in_tip_y := (-17.5 - 9.2 * ear_sz * (0.88 + 0.12 * ear_pt)) * 0.85 + ear_flat_y
+		canvas.draw_colored_polygon(PackedVector2Array([Vector2(-20.4 * hs + ear_px, -11.5 * hs), Vector2(-12.4 * hs + ear_px, -16.2 * hs), Vector2(-18.4 * hs + lt + ear_px - ear_flat_y * 0.6, in_tip_y)]), ear_in)
+		canvas.draw_colored_polygon(PackedVector2Array([Vector2(20.4 * hs + ear_px, -11.5 * hs), Vector2(12.4 * hs + ear_px, -16.2 * hs), Vector2(18.4 * hs - rt + ear_px + ear_flat_y * 0.6, in_tip_y)]), ear_in)
+
+	var base_lum := _coat_color("base_color", "#F59E42").get_luminance()
+	if not is_cyber and base_lum > 0.36:
+		var blush_a := 0.45 if visual_pose in ["head_pat", "belly_roll", "belly_bask", "chin_scratch", "cuddle_nap"] else 0.26
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(-13.8, 6.8) + p25, 3.9, 2.1, 12), Color(1.0, 0.55, 0.68, blush_a))
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(13.8, 6.8) + p25, 3.9, 2.1, 12), Color(1.0, 0.55, 0.68, blush_a))
+
+	# 18 Distinct Eye Expressions (with 2.5D foreshortening + dreamy sun_sprawl + dynamic pupil dilation!)
+	var is_sleep := visual_pose in ["sleep", "cuddle_nap"]
+	var is_dreamy := visual_pose == "sun_sprawl"
+	var is_happy := visual_pose in ["celebrate_catch", "knead", "groom", "face_wash", "social_groom", "eat", "drink_water", "head_pat", "belly_roll", "belly_bask", "chin_scratch"]
+	var is_yawn_now := (visual_pose == "yawn") or (visual_pose == "stretch" and _pose_elapsed >= 2.2)
+	var is_squint_gt := visual_pose in ["use_litter", "scratch_post", "climb_wall", "climb_tree", "sneeze", "scratch_ear"] or is_yawn_now
+	var is_embarrassed := visual_pose == "miss_embarrassed"
+	var is_dizzy := is_sick
+	var is_starry := (not GameManager.thrown_treats.is_empty() or not GameManager.bouncy_balls.is_empty()) and visual_pose == "run"
+	var is_wide := visual_pose in ["scared_hide", "chase_mouse", "zoomies", "stalk_mouse", "pounce_prep", "falling", "chase_tail", "play_yarn"]
+	var is_calm_slit := visual_pose in ["loaf", "perch_window", "perch_high"] and not is_hovered
+	var slow_blink_closed := _slow_blink_timer > 0.14 and _slow_blink_timer < 0.72
+	var blink_closed := _blink_amt > 0.35 or slow_blink_closed
+	var lash_col := Color("#E9B24A") if is_cyber else out
+
+	for idx in range(2):
+		var side_s := -1.0 if idx == 0 else 1.0
+		var ex := side_s * 8.8 + p25.x
+		var ey := 1.4 + p25.y
+		# 2.5D spherical foreshortening: far-side eye gently narrows horizontally when turning head!
+		var is_far_eye := (side_s * _head_look_25d.x) < 0.0
+		var fore_x := (1.0 - absf(_head_look_25d.x) * 0.14) if is_far_eye else 1.0
+
+		if is_dizzy:
+			canvas.draw_arc(Vector2(ex, ey), 4.0, 0, PI * 1.6, 12, lash_col, 1.8, true)
+			canvas.draw_arc(Vector2(ex, ey), 1.9, 0, PI * 1.4, 8, lash_col, 1.4, true)
+		elif is_sleep:
+			canvas.draw_arc(Vector2(ex, ey - 0.8), 4.4, 0.14 * PI, 0.86 * PI, 12, lash_col, 2.0, true)
+		elif is_dreamy:
+			# Dreamy half-closed basking sun-sprawl eyes!
+			var r_d := 5.6
+			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey + 1.0), r_d * fore_x, 2.8, 12), eye_l if idx == 0 else eye_r)
+			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey + 1.2), 3.6 * fore_x, 2.2, 12), Color("#0D101A"))
+			canvas.draw_line(Vector2(ex - r_d * fore_x, ey - 0.8), Vector2(ex + r_d * fore_x, ey - 0.8), lash_col, 1.8, true)
+		elif is_happy or blink_closed:
+			canvas.draw_arc(Vector2(ex, ey + 2.0), 4.4, 1.14 * PI, 1.86 * PI, 12, lash_col, 2.0, true)
+		elif is_squint_gt:
+			canvas.draw_line(Vector2(ex - 3.4 * side_s, ey - 2.6), Vector2(ex + 3.0 * side_s, ey), lash_col, 2.0, true)
+			canvas.draw_line(Vector2(ex + 3.0 * side_s, ey), Vector2(ex - 3.4 * side_s, ey + 2.6), lash_col, 2.0, true)
+		elif is_embarrassed:
+			canvas.draw_line(Vector2(ex - 4.2, ey + 0.8), Vector2(ex + 4.2, ey + 0.8), lash_col, 2.0, true)
+		else:
+			# Iconic Glassy Luminous Ring Eyes with lower-iris crescent glow, 2.5D foreshortening & continuous CatFacialLayer!
+			var r := (6.4 if is_wide else 6.1) * clampf(0.88 + _facial_layer.eye_open * 0.12, 0.86, 1.08)
+			var ry_open := r * clampf(_facial_layer.eye_open, 0.55, 1.06)
+			var iris := eye_l if idx == 0 else eye_r
+			var pc := Vector2(ex, ey) + _pupil_offset * 0.40
+			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey), r * fore_x, ry_open, 18), iris)
+			# Soft lower-iris glassy crescent luminescence (soulful Studio Ghibli / KuroCat eye depth!)
+			var glow_col := iris.lightened(0.38)
+			glow_col.a = 0.48
+			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey + ry_open * 0.34), r * 0.68 * fore_x, ry_open * 0.34, 14), glow_col)
+			var pr_y := ry_open * clampf((0.75 if is_wide else 0.69) * _facial_layer.pupil_scale, 0.52, 0.83)
+			var pr_x := pr_y * (0.76 if is_calm_slit else 1.0)
+			canvas.draw_colored_polygon(_ellipse_points(pc, pr_x * fore_x, pr_y, 16), Color("#0D101A"))
+			if is_starry:
+				canvas.draw_line(Vector2(ex - 3.0, ey), Vector2(ex + 3.0, ey), Color("#FEF08A"), 1.6, true)
+				canvas.draw_line(Vector2(ex, ey - 3.0), Vector2(ex, ey + 3.0), Color("#FEF08A"), 1.6, true)
+			else:
+				canvas.draw_circle(pc + Vector2(pr_x * 0.34 * fore_x, -pr_y * 0.32), pr_y * 0.33, Color.WHITE)
+				canvas.draw_circle(pc + Vector2(-pr_x * 0.30 * fore_x, pr_y * 0.32), pr_y * 0.14, Color(1, 1, 1, 0.82))
+
+	# Dainty 2.5D-projected Nose (with subtle sniffing twitch + crisp dew highlight!) & Clean Delicate Mouth
+	var nc := p25 + Vector2(0.0, -_facial_layer.nose_twitch * 0.85)
+	canvas.draw_colored_polygon(PackedVector2Array([Vector2(-2.0, 6.1) + nc, Vector2(2.0, 6.1) + nc, Vector2(0.0, 8.2) + nc]), nose)
+	canvas.draw_circle(Vector2(-0.5, 6.7) + nc, 0.55, Color(1, 1, 1, 0.55))
+	if is_yawn_now:
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 11.4) + nc, 4.8, 4.4, 14), Color("#F43F5E"))
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 13.5) + nc, 3.0, 1.9, 10), Color("#FDA4AF"))
+		canvas.draw_polyline(_ellipse_points(Vector2(0, 11.4) + nc, 4.8, 4.4, 14), mouth_col, 1.3, true)
+	elif visual_pose == "blep" or (visual_pose == "belly_bask" and sin(_time * 0.8) > 0.2):
+		canvas.draw_arc(Vector2(-2.2, 9.2) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
+		canvas.draw_arc(Vector2(2.2, 9.2) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 11.8) + nc, 2.6, 2.9, 10), Color("#FB7185"))
+	elif visual_pose in ["eat", "drink_water"]:
+		var e_cyc := fmod(_pose_elapsed, 1.32)
+		if e_cyc < 0.46:
+			# Dipping into bowl: lapping pink tongue & nibbling mouth!
+			var lap := absf(sin(_time * 16.0))
+			canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 10.6) + nc, 2.8, 2.2 + lap * 1.1, 10), Color("#F43F5E"))
+			canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 12.2 + lap * 1.4) + nc, 2.2, 2.4, 10), Color("#FB7185"))
+		elif e_cyc < 1.02:
+			# Rhythmic happy munch-chew!
+			var ch_open := maxf(0.0, sin(_time * 13.0))
+			if ch_open > 0.35:
+				canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 10.2) + nc, 2.6, 1.4 + ch_open * 1.4, 10), Color("#FB7185"))
+			else:
+				canvas.draw_arc(Vector2(-2.2, 9.1) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.3, true)
+				canvas.draw_arc(Vector2(2.2, 9.1) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.3, true)
+		else:
+			# Cute lip-licking pink tongue!
+			var lk_x := sin(((e_cyc - 1.02) / 0.30) * PI) * 2.4
+			canvas.draw_arc(Vector2(-2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
+			canvas.draw_arc(Vector2(2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
+			canvas.draw_colored_polygon(_ellipse_points(Vector2(lk_x, 11.4) + nc, 2.5, 2.3, 10), Color("#FB7185"))
+	elif visual_pose in ["scared_hide", "falling", "sneeze"]:
+		canvas.draw_circle(Vector2(0, 10.4) + nc, 2.5, Color("#FB7185"))
+	else:
+		canvas.draw_arc(Vector2(-2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
+		canvas.draw_arc(Vector2(2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
+
+	# 2.5D Perspective Whiskers (near cheek slightly longer + facial expression flare/droop!)
+	var wc := Color(str(coat["whisker_color"])) if coat.has("whisker_color") else Color(out.r, out.g, out.b, 0.50)
+	var w_flare := _facial_layer.whisker_offset * 0.85
+	for side: float in [-1.0, 1.0]:
+		var w_scale := 1.0 + side * _head_look_25d.x * 0.16
+		var w_start := Vector2(side * 13.8, 5.0) + p25 * 0.85
+		canvas.draw_line(w_start, w_start + Vector2(side * 9.5 * w_scale, -1.2 - w_flare), wc, 0.95, true)
+		canvas.draw_line(w_start + Vector2(0, 2.5), w_start + Vector2(side * 9.0 * w_scale, 3.4 - w_flare * 0.5), wc, 0.95, true)
+
+	if visual_pose == "celebrate_catch":
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(10, 13), 7.8, 4.6, 12), Color("#94A3B8"))
+		canvas.draw_circle(Vector2(13, 10), 2.8, Color("#F9A8D4"))
+
+	if accessories.has("pixel_shades"):
+		canvas.draw_rect(Rect2(-18.0, -3.5, 14.5, 8.8), Color("#111827"), true)
+		canvas.draw_rect(Rect2(3.5, -3.5, 14.5, 8.8), Color("#111827"), true)
+		canvas.draw_rect(Rect2(-3.5, -1.5, 7.0, 2.5), Color("#111827"), true)
+		canvas.draw_rect(Rect2(-15.5, -1.5, 3.5, 2.0), Color.WHITE, true)
+		canvas.draw_rect(Rect2(5.5, -1.5, 3.5, 2.0), Color.WHITE, true)
+	elif accessories.has("round_glasses"):
+		canvas.draw_arc(Vector2(-10.5, 2.0), 6.8, 0, TAU, 18, Color("#D97706"), 1.8, true)
+		canvas.draw_arc(Vector2(10.5, 2.0), 6.8, 0, TAU, 18, Color("#D97706"), 1.8, true)
+		canvas.draw_line(Vector2(-3.7, 2.0), Vector2(3.7, 2.0), Color("#D97706"), 1.6, true)
+
+	if accessories.has("orange_hat"):
+		canvas.draw_circle(Vector2(0, -26.5), 8.8, Color("#FB923C"))
+		canvas.draw_arc(Vector2(0, -26.5), 8.8, 0, TAU, 16, Color("#9A3412"), 1.5, true)
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(5, -34.5), 5.2, 2.8, 10), Color("#22C55E"))
+	elif accessories.has("detective_hat"):
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, -24), 16.0, 7.8, 16), Color("#92400E"))
+		canvas.draw_rect(Rect2(-20, -23, 40, 4.5), Color("#78350F"), true)
+	elif accessories.has("crown_mini"):
+		var cr := PackedVector2Array([Vector2(-9.5, -21), Vector2(-10.5, -33), Vector2(-4, -27), Vector2(0, -35), Vector2(4, -27), Vector2(10.5, -33), Vector2(9.5, -21)])
+		canvas.draw_colored_polygon(cr, Color("#FACC15"))
+		canvas.draw_polyline(cr + PackedVector2Array([cr[0]]), Color("#B45309"), 1.6, true)
+	elif accessories.has("leaf_sprout"):
+		var sway := sin(_time * 4.0) * 3.0
+		canvas.draw_line(Vector2(0, -21), Vector2(sway * 0.5, -33), Color("#16A34A"), 2.2, true)
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(-5 + sway, -34), 5.5, 3.0, 10), Color("#4ADE80"))
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(5 + sway, -34), 5.5, 3.0, 10), Color("#22C55E"))
+	elif accessories.has("witch_hat"):
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, -21), 21.0, 5.2, 16), Color("#312E81"))
+		canvas.draw_colored_polygon(PackedVector2Array([Vector2(-12, -22), Vector2(12, -22), Vector2(4, -45)]), Color("#3730A3"))
+		canvas.draw_rect(Rect2(-10, -26, 20, 3.5), Color("#F59E0B"), true)
+
+## Dedicated Foreground Food Bowl / Open Tuna Can / Water Dish rendered right in front of the cat's muzzle
+## so feeding animations ALWAYS show a crystal-clear, visibly eaten dish with crumbs & aroma wisps!
+func _draw_eating_dish_prop(canvas: Node2D) -> void:
+	if not visual_pose in ["eat", "drink_water"]:
+		return
+	# When autonomously eating right beside a placed desktop floor bowl, FurnitureForeground2D renders that bowl's front rim
+	if not str(cat_snapshot.get("active_furniture_id", "")).is_empty():
+		return
+
+	var ink := Color("#3E2B22")
+	var bx := 42.0
+	var by := -1.8
+	var eat_dur := maxf(2.0, float(cat_snapshot.get("eat_duration", 5.2)))
+	var fill_ratio := clampf(1.0 - (_pose_elapsed / eat_dur) * 0.78, 0.18, 1.0)
+	var eat_style := str(cat_snapshot.get("eat_style", "kibble"))
+	var cyc := fmod(_pose_elapsed, 1.32)
+
+	# Ground contact shadow under dish
+	canvas.draw_colored_polygon(_ellipse_points(Vector2(bx, by + 0.6), 21.0, 3.6, 16), Color(0.08, 0.06, 0.09, 0.16))
+
+	if visual_pose == "drink_water":
+		# Porcelain aqua water dish + animated lapping ripples
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(bx, by - 11.0), 14.5, 4.2, 16), Color("#7DD3FC"))
+		var rip := fmod(_time * 1.8, 1.0)
+		canvas.draw_arc(Vector2(bx - 1.5, by - 11.0), 3.0 + rip * 8.5, 0.0, TAU, 16, Color(1, 1, 1, (1.0 - rip) * 0.75), 1.1, true)
+		var bowl := PackedVector2Array([
+			Vector2(bx - 18.0, by), Vector2(bx + 18.0, by),
+			Vector2(bx + 15.0, by - 11.5), Vector2(bx - 15.0, by - 11.5)
+		])
+		canvas.draw_colored_polygon(bowl, Color("#E0F2FE"))
+		canvas.draw_line(Vector2(bx - 12.0, by - 7.5), Vector2(bx - 2.0, by - 7.5), Color(1, 1, 1, 0.72), 2.0, true)
+		canvas.draw_polyline(bowl + PackedVector2Array([bowl[0]]), ink, 1.6, true)
+		return
+
+	if eat_style == "tuna_can":
+		# Gleaming open golden-silver tuna can with rolled lid, savory salmon chunks & rising warm aroma wisps!
+		# Rolled-back metallic pull-tab lid on right side
+		var lid := _ellipse_points(Vector2(bx + 15.5, by - 13.5), 6.2, 3.0, 12)
+		canvas.draw_colored_polygon(lid, Color("#CBD5E1"))
+		canvas.draw_polyline(lid + PackedVector2Array([lid[0]]), ink, 1.3, true)
+		canvas.draw_arc(Vector2(bx + 20.5, by - 15.0), 2.2, 0.0, TAU, 10, Color("#94A3B8"), 1.2, true)
+		# Savory pink-peach tuna mound (visibly shrinks bite by bite!)
+		var mound_h := 2.4 + fill_ratio * 5.2
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(bx, by - 10.5 - mound_h * 0.35), 13.5, mound_h, 14), Color("#FB923C"))
+		for ti in range(-2, 3):
+			var tx := bx + float(ti) * 4.2
+			var ty := by - 11.0 - mound_h * 0.55 + absf(float(ti)) * 0.85
+			canvas.draw_circle(Vector2(tx, ty), 2.1 * (0.65 + 0.35 * fill_ratio), Color("#FDA4AF") if ti % 2 == 0 else Color("#FDBA74"))
+		# Metallic golden can body
+		var can := PackedVector2Array([
+			Vector2(bx - 16.5, by), Vector2(bx + 16.5, by),
+			Vector2(bx + 16.5, by - 11.5), Vector2(bx - 16.5, by - 11.5)
+		])
+		canvas.draw_colored_polygon(can, Color("#F59E0B"))
+		canvas.draw_rect(Rect2(bx - 16.5, by - 8.2, 33.0, 4.8), Color("#FEF3C7"), true)
+		canvas.draw_line(Vector2(bx - 13.0, by - 10.2), Vector2(bx + 13.0, by - 10.2), Color(1, 1, 1, 0.65), 1.6, true)
+		canvas.draw_polyline(can + PackedVector2Array([can[0]]), ink, 1.6, true)
+		# Cute little fish icon on the can label
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(bx - 1.0, by - 5.8), 4.2, 2.0, 10), Color("#0284C7"))
+		canvas.draw_colored_polygon(PackedVector2Array([Vector2(bx + 2.8, by - 5.8), Vector2(bx + 5.8, by - 7.8), Vector2(bx + 5.8, by - 3.8)]), Color("#0284C7"))
+		# Delicate rising warm aroma curls
+		for wi in range(2):
+			var wt := fmod(_time * 0.85 + float(wi) * 0.5, 1.0)
+			var wx := bx - 4.0 + float(wi) * 9.0 + sin(_time * 3.2 + float(wi) * 2.0) * 2.2
+			var wy := by - 17.0 - wt * 14.0
+			var wa := sin(wt * PI) * 0.45
+			canvas.draw_arc(Vector2(wx, wy), 2.6, -PI * 0.4, PI * 0.6, 8, Color(1.0, 0.96, 0.85, wa), 1.1, true)
+	else:
+		# Storybook glazed ceramic kibble bowl (always crisp & unmistakable!)
+		var mound_h := 2.2 + fill_ratio * 5.8
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(bx, by - 12.2 - mound_h * 0.25), 14.2, mound_h, 14), Color("#8B5228"))
+		for ki in range(-2, 3):
+			var kx := bx + float(ki) * 4.5
+			var ky := by - 13.0 - mound_h * 0.48 + absf(float(ki)) * 1.0
+			canvas.draw_circle(Vector2(kx, ky), 2.2 * (0.65 + 0.35 * fill_ratio), Color("#C27838") if ki % 2 == 0 else Color("#A55F2B"))
+		var bowl := PackedVector2Array([
+			Vector2(bx - 19.5, by), Vector2(bx + 19.5, by),
+			Vector2(bx + 15.8, by - 13.2), Vector2(bx - 15.8, by - 13.2)
+		])
+		canvas.draw_colored_polygon(bowl, Color("#7DD3FC"))
+		# Glazed specular stripe + cute paw badge
+		canvas.draw_line(Vector2(bx - 13.0, by - 9.5), Vector2(bx - 3.5, by - 9.5), Color(1, 1, 1, 0.65), 2.0, true)
+		canvas.draw_polyline(bowl + PackedVector2Array([bowl[0]]), ink, 1.7, true)
+		canvas.draw_circle(Vector2(bx, by - 5.5), 2.4, Color("#0284C7"))
+		for dx_p: float in [-2.6, 0.0, 2.6]:
+			canvas.draw_circle(Vector2(bx + dx_p, by - 8.6 + absf(dx_p) * 0.25), 1.0, Color("#0284C7"))
+
+	# Tiny animated crunch crumbs popping during the Dip & Bite phase!
+	if cyc < 0.46:
+		var ct := cyc / 0.46
+		for ci in range(2):
+			var dir_x := -1.0 if ci == 0 else 1.0
+			var cx_c := bx + dir_x * (4.0 + ct * 9.0)
+			var cy_c := by - 16.0 - sin(ct * PI) * (7.0 + float(ci) * 3.0)
+			var ca := (1.0 - ct) * 0.85
+			canvas.draw_circle(Vector2(cx_c, cy_c), 1.4, Color(0.85, 0.58, 0.30, ca) if eat_style != "tuna_can" else Color(0.99, 0.72, 0.52, ca))
+
+func _draw_typing_desk(canvas: Node2D) -> void:
+	var desk_cfg: Dictionary = skin_dict.get("desk_theme", {})
+	var wood := Color(str(desk_cfg.get("desk_wood_color", "#D9B38C")))
+	var kb_col := Color(str(desk_cfg.get("keyboard_case_color", "#EEF2F6")))
+	var accent := Color(str(desk_cfg.get("keycap_accent_color", "#FB923C")))
+	var base := _coat_color("base_color", "#F59E42")
+	var belly := _paw_fill_color()
+	var out := _warm_outline_color()
+
+	var desk := PackedVector2Array([Vector2(-66, -4), Vector2(66, -4), Vector2(56, -42), Vector2(-56, -42)])
+	canvas.draw_colored_polygon(desk, wood)
+	canvas.draw_polyline(desk + PackedVector2Array([desk[0]]), out, 2.2, true)
+
+	canvas.draw_rect(Rect2(-45, -34, 62, 22), kb_col, true)
+	canvas.draw_rect(Rect2(-45, -34, 62, 22), out, false, 1.6)
+	for r in range(2):
+		for c in range(6):
+			var kx := -41.0 + c * 9.0
+			var ky := -30.5 + r * 8.0
+			var kc := accent if (r == 0 and c == 0) else Color("#94A3B8")
+			if (_paw_l_press > 0.4 and c < 3) or (_paw_r_press > 0.4 and c >= 3):
+				kc = accent.lightened(0.28)
+			canvas.draw_rect(Rect2(kx, ky, 6.6, 4.6), kc, true)
+
+	var mp := _ellipse_points(Vector2(36, -22), 9.2, 6.5, 14)
+	canvas.draw_colored_polygon(mp, Color.WHITE)
+	canvas.draw_polyline(mp + PackedVector2Array([mp[0]]), out, 1.5, true)
+
+	var ly := -22.0 if _paw_l_press > 0.35 else -34.0
+	var ry := -22.0 if _paw_r_press > 0.35 else -34.0
+	_draw_feline_leg(canvas, Vector2(-21, -42), Vector2(-25, (ly - 42.0) * 0.5), Vector2(-25, ly), 6.2, 4.6, base, belly, out, _paw_l_press <= 0.35, false)
+	_draw_feline_leg(canvas, Vector2(15, -42), Vector2(9, (ry - 42.0) * 0.5), Vector2(5, ry), 6.2, 4.6, base, belly, out, _paw_r_press <= 0.35, false)
+
+func _draw_screen_overlay(canvas: Node2D) -> void:
+	var font := ThemeDB.fallback_font
+	if _bubble_scale > 0.05:
+		var text := bubble_text
+		if text.is_empty():
+			text = "🤒 需要药丸" if is_sick else ("🐟 饿了喵..." if is_hungry else "")
+		if not text.is_empty():
+			var fsize := 12
+			var tsize := font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1, fsize)
+			var pad := Vector2(10, 6)
+			var box_size := (tsize + pad * 2.0) * _bubble_scale
+			var top_y := (-118.0 if visual_pose in ["typing_desk", "scratch_post", "climb_wall", "climb_tree"] else -110.0) * lifecycle_scale
+			var rect := Rect2(Vector2(-box_size.x * 0.5, top_y - box_size.y), box_size)
+			canvas.draw_rect(rect, Color(1, 1, 1, 0.95), true)
+			canvas.draw_rect(rect, Color(0.18, 0.14, 0.14, 0.28), false, 1.4)
+			if _bubble_scale > 0.75:
+				canvas.draw_string(font, rect.position + Vector2(pad.x, tsize.y + pad.y * 0.45), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, Color("#292020"))
+
+	if _hover_card_alpha > 0.04 and not cat_snapshot.is_empty():
+		var a := _hover_card_alpha
+		var card := Rect2(Vector2(-86, -152.0 * lifecycle_scale - 22.0), Vector2(172, 62))
+		canvas.draw_rect(card, Color(0.09, 0.11, 0.16, 0.90 * a), true)
+		canvas.draw_rect(card, Color(0.96, 0.62, 0.26, 0.75 * a), false, 1.4)
+		var body_full := str(_body_profile.get("full_label", "均衡矫健 · 标准匀称"))
+		var bcs_v := float(_body_profile.get("bcs", 5.0))
+		canvas.draw_string(font, card.position + Vector2(10, 16), "%s · %s" % [cat_snapshot["name"], body_full], HORIZONTAL_ALIGNMENT_LEFT, 164, 10, Color(1, 0.92, 0.72, a))
+		var needs: Dictionary = cat_snapshot["needs"]
+		_draw_mini_bar(canvas, card.position + Vector2(10, 25), 152, float(needs["hunger"]), Color(0.98, 0.57, 0.24, a), "饱")
+		_draw_mini_bar(canvas, card.position + Vector2(10, 36), 152, float(needs["mood"]), Color(0.96, 0.45, 0.71, a), "心")
+		_draw_mini_bar(canvas, card.position + Vector2(10, 47), 152, float(needs["energy"]), Color(0.29, 0.87, 0.50, a), "精")
+		canvas.draw_string(font, card.position + Vector2(10, 60), "BCS %.1f" % bcs_v, HORIZONTAL_ALIGNMENT_LEFT, 152, 9, Color(0.58, 0.82, 0.96, a))
+
+	var show_dbg := debug_motion_overlay or (GameManager != null and GameManager.motion_debug_enabled)
+	if show_dbg:
+		_draw_motion_debug(canvas)
+
+## Spec Section 10.1 Motion & Bone Debug Mode:
+## Draws live 4-leg IK bone chains, Stance(green)/Swing(cyan) foot targets, COM crosshair, tail chase vector & telemetry!
+func _draw_motion_debug(canvas: Node2D) -> void:
+	var font := ThemeDB.fallback_font
+	var leg_cols := [Color("#FBBF24"), Color("#38BDF8"), Color("#4ADE80"), Color("#FB7185")] # LH, LF, RH, RF
+	var leg_tags := ["LH", "LF", "RH", "RF"]
+	var xf := func(p: Vector2) -> Vector2:
+		return _body_pivot.position + Vector2(p.x * _body_pivot.scale.x, p.y * _body_pivot.scale.y).rotated(_body_pivot.rotation)
+
+	# 1. Ground reference line + Center of Mass (COM) crosshair
+	canvas.draw_line(Vector2(-75, 0), Vector2(75, 0), Color(0.22, 0.92, 0.45, 0.55), 1.4, true)
+	var com: Vector2 = xf.call(Vector2(0.0, -34.0))
+	canvas.draw_circle(com, 4.0, Color("#FDE047"))
+	canvas.draw_line(com + Vector2(-8, 0), com + Vector2(8, 0), Color("#FDE047"), 1.3)
+	canvas.draw_line(com + Vector2(0, -8), com + Vector2(0, 8), Color("#FDE047"), 1.3)
+
+	# 2. Live 4-leg 3-Segment IK bone chains & foot contact state dots
+	if _torso_pose_for(visual_pose) == "walk":
+		for i in range(4):
+			var chain: Array = _debug_leg_chains[i]
+			if chain.size() == 4:
+				var c: Color = leg_cols[i]
+				for j in range(3):
+					var a: Vector2 = xf.call(chain[j])
+					var b: Vector2 = xf.call(chain[j + 1])
+					canvas.draw_line(a, b, c, 2.0, true)
+					canvas.draw_circle(a, 2.8, c)
+				var foot_s: Vector2 = xf.call(chain[3])
+				var is_st := _debug_leg_stance[i]
+				if is_st:
+					canvas.draw_circle(foot_s, 4.2, Color("#22C55E")) # Solid green = Stance grounded!
+				else:
+					canvas.draw_arc(foot_s, 4.8, 0.0, TAU, 12, Color("#22D3EE"), 2.0, true) # Cyan ring = Swing lifted!
+				canvas.draw_string(font, foot_s + Vector2(-6, 13), leg_tags[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, c)
+
+	# 3. FABRIK Tail Vertebrae Nodes + Target-Driven Tail Chase Vector
+	if _tail_fill.visible and _tail_pts.size() >= 2:
+		for ti in range(_tail_pts.size()):
+			var tp_w: Vector2 = xf.call(_tail_pts[ti])
+			canvas.draw_circle(tp_w, 2.1, Color("#E879F9", 0.85))
+	if visual_pose == "chase_tail" and not _tail_chase_state.is_empty():
+		var hp_w: Vector2 = xf.call(_head_pivot.position)
+		var tt_w: Vector2 = xf.call(_tail_chase_state["tail_target"])
+		var pt_w: Vector2 = xf.call(_tail_chase_state["paw_target"])
+		canvas.draw_line(hp_w, tt_w, Color("#F472B6", 0.85), 1.4, true)
+		canvas.draw_circle(tt_w, 4.5, Color("#F472B6"))
+		canvas.draw_circle(pt_w, 3.8, Color("#38BDF8"))
+
+	# 4. Compact Telemetry Bars (Line 1: State/Gait/Support/Morph; Line 2: 2D Affect V/A + Ear/Tail/Overstim!)
+	var morph_pct := int(round(_transition_ctrl.progress * 100.0))
+	var st_cnt := _gait_ctrl.get_stance_count(_body_profile) if _torso_pose_for(visual_pose) == "walk" else 4
+	var dbg_txt := "%s | %s (%d-PAW) | M:%d%% | BCS %.1f" % [
+		visual_pose, _gait_mode.to_upper(), st_cnt, morph_pct, float(_body_profile.get("bcs", 5.0))
+	]
+	var aff_txt := "V:%+.2f A:%.2f | EAR:%s | TAIL:%s | OV:%d%%" % [
+		float(_affect_state.get("valence", 0.5)),
+		float(_affect_state.get("arousal", 0.4)),
+		str(_affect_state.get("ear_mode", "forward")),
+		str(_affect_state.get("tail_mode", "neutral")),
+		int(round(float(_affect_state.get("pet_arousal", 0.0)) * 100.0))
+	]
+	var w1 := font.get_string_size(dbg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+	var w2 := font.get_string_size(aff_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+	var bw := maxf(w1, w2) + 12.0
+	var box := Rect2(Vector2(-bw * 0.5, 16.0), Vector2(bw, 31.0))
+	canvas.draw_rect(box, Color(0.05, 0.08, 0.14, 0.88), true)
+	canvas.draw_rect(box, Color(0.22, 0.78, 0.96, 0.75), false, 1.0)
+	canvas.draw_string(font, box.position + Vector2(6.0, 12.0), dbg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#7DD3FC"))
+	canvas.draw_string(font, box.position + Vector2(6.0, 25.0), aff_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#FDE68A"))
+
+func _draw_mini_bar(canvas: Node2D, pos: Vector2, width: float, val: float, col: Color, lbl: String) -> void:
+	var font := ThemeDB.fallback_font
+	canvas.draw_string(font, pos + Vector2(0, 7), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.82, 0.86, 0.92, col.a))
+	var bar_x := pos.x + 15.0
+	var bar_w := width - 16.0
+	canvas.draw_rect(Rect2(bar_x, pos.y + 1.0, bar_w, 6.0), Color(1, 1, 1, 0.12 * col.a), true)
+	canvas.draw_rect(Rect2(bar_x, pos.y + 1.0, bar_w * clampf(val / 100.0, 0.0, 1.0), 6.0), col, true)
+
+func get_hit_rect() -> Rect2:
+	if visual_pose == "typing_desk":
+		return Rect2(position + Vector2(-72, -106), Vector2(144, 106))
+	var w := 96.0 * lifecycle_scale
+	var h := 98.0 * lifecycle_scale
+	return Rect2(position + Vector2(-w * 0.5, -h), Vector2(w, h))
+
+static func _ellipse_points(center: Vector2, rx: float, ry: float, segs: int) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for i in range(segs):
+		var a := TAU * float(i) / float(segs)
+		pts.append(center + Vector2(cos(a) * rx, sin(a) * ry))
+	return pts
+
+static func _catmull_rom_closed(ctrl: Array[Vector2], subdiv: int) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var n := ctrl.size()
+	if n < 3:
+		return out
+	for i in range(n):
+		var p0 := ctrl[(i - 1 + n) % n]
+		var p1 := ctrl[i]
+		var p2 := ctrl[(i + 1) % n]
+		var p3 := ctrl[(i + 2) % n]
+		for s in range(subdiv):
+			var t := float(s) / float(subdiv)
+			out.append(_catmull_eval(p0, p1, p2, p3, t))
+	return out
+
+static func _catmull_eval(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) -> Vector2:
+	var t2 := t * t
+	var t3 := t2 * t
+	return 0.5 * (
+		(2.0 * p1)
+		+ (-p0 + p2) * t
+		+ (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+		+ (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+	)
+
+static func _compute_bounds_uv(pts: PackedVector2Array) -> PackedVector2Array:
+	var min_v := Vector2(INF, INF)
+	var max_v := Vector2(-INF, -INF)
+	for p in pts:
+		min_v.x = minf(min_v.x, p.x)
+		min_v.y = minf(min_v.y, p.y)
+		max_v.x = maxf(max_v.x, p.x)
+		max_v.y = maxf(max_v.y, p.y)
+	var sz := Vector2(maxf(0.001, max_v.x - min_v.x), maxf(0.001, max_v.y - min_v.y))
+	var uvs := PackedVector2Array()
+	for p in pts:
+		uvs.append(Vector2((p.x - min_v.x) / sz.x, (p.y - min_v.y) / sz.y))
+	return uvs
+
+class _DrawProxy extends Node2D:
+	var _cb: Callable
+	func _init(cb: Callable) -> void:
+		_cb = cb
+	func _draw() -> void:
+		if _cb.is_valid():
+			_cb.call(self)

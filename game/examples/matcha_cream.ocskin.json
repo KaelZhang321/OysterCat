@@ -1,0 +1,37 @@
+{
+  "schema": "oystercat.skin.v1",
+  "meta": {
+    "id": "matcha_cream_cat",
+    "display_name": "抹茶奶盖喵",
+    "author": "Oyster Creator",
+    "license": "CC-BY-4.0",
+    "description": "100% 原创 .ocskin v1.0 皮肤示例：清新抹茶奶盖虎斑，圆耳与蓬松大尾巴。",
+    "unlock_price": 0,
+    "tags": ["original", "pastel", "tabby"]
+  },
+  "coat": {
+    "base_color": "#A7E3C1",
+    "belly_color": "#F3FBF6",
+    "paw_pad_color": "#F6A8BE",
+    "nose_color": "#F08CAE",
+    "ear_inner_color": "#F8C2D4",
+    "outline_color": "#263B31",
+    "eye_left_color": "#1E6F50",
+    "eye_right_color": "#1E6F50",
+    "pattern_type": "tabby",
+    "pattern_primary_color": "#4CA87A",
+    "pattern_secondary_color": "#FFFFFF",
+    "pattern_scale": 1.15,
+    "pattern_seed": 42
+  },
+  "silhouette": {
+    "ear_style": "rounded",
+    "tail_fluffiness": 1.25,
+    "body_chubbiness": 1.08
+  },
+  "desk_theme": {
+    "desk_wood_color": "#DFC29D",
+    "keyboard_case_color": "#F0FDF4",
+    "keycap_accent_color": "#22A06B"
+  }
+}
