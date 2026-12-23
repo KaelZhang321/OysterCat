@@ -44,6 +44,7 @@ static func make_starter_save(world_width: float = 1440.0) -> Dictionary:
 
 	return {
 		"schema_version": 2,
+		"revision": 1,
 		"fish_coins": 200,
 		"total_fish_earned": 200,
 		"magic_furballs": 3,
@@ -114,59 +115,194 @@ static func make_starter_save(world_width: float = 1440.0) -> Dictionary:
 		"last_saved_unix": now_unix
 	}
 
+static var last_cloud_write_ok: bool = true
+static var last_error: String = ""
+
+static func _backup_path_for(path: String, custom_path: String) -> String:
+	return BACKUP_PATH if custom_path.is_empty() else (path + ".bak")
+
+static func _canonicalize(v: Variant) -> Variant:
+	match typeof(v):
+		TYPE_FLOAT:
+			var fv: float = v
+			if is_finite(fv) and absf(fv - roundf(fv)) < 0.000001 and absf(fv) < 9007199254740991.0:
+				return int(round(fv))
+			return snappedf(fv, 0.0001)
+		TYPE_DICTIONARY:
+			var out_d := {}
+			var keys: Array = (v as Dictionary).keys()
+			keys.sort()
+			for k in keys:
+				out_d[k] = _canonicalize(v[k])
+			return out_d
+		TYPE_ARRAY:
+			var out_a := []
+			for item in v:
+				out_a.append(_canonicalize(item))
+			return out_a
+	return v
+
+static func _compute_checksum(payload: Dictionary) -> String:
+	var copy := payload.duplicate(true)
+	copy.erase("checksum")
+	var canonical := JSON.stringify(_canonicalize(copy), "", true)
+	return canonical.sha256_text()
+
+static func _parse_valid_save(raw: String) -> Dictionary:
+	if raw.strip_edges().is_empty():
+		return {}
+	var j := JSON.new()
+	if j.parse(raw) != OK:
+		return {}
+	var parsed = j.data
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {}
+	var d: Dictionary = parsed
+	if not d.has("cats") or typeof(d["cats"]) != TYPE_ARRAY or (d["cats"] as Array).is_empty():
+		return {}
+	if d.has("checksum") and not str(d["checksum"]).is_empty():
+		var expected := _compute_checksum(d)
+		if str(d["checksum"]) != expected:
+			return {}
+	return d
+
+static func _read_file_text(path: String) -> String:
+	if not FileAccess.file_exists(path):
+		return ""
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var txt := f.get_as_text()
+	f.close()
+	return txt
+
+static func _is_newer_save(a: Dictionary, b: Dictionary) -> bool:
+	var rev_a := int(a.get("revision", 0))
+	var rev_b := int(b.get("revision", 0))
+	if rev_a != rev_b:
+		return rev_a > rev_b
+	return int(a.get("last_saved_unix", 0)) > int(b.get("last_saved_unix", 0))
+
 static func load_save(world_width: float = 1440.0, custom_path: String = "") -> Dictionary:
 	var path := custom_path if not custom_path.is_empty() else SAVE_PATH
-	var raw := ""
+	var bak_path := _backup_path_for(path, custom_path)
 
+	# Arbitrate across local main, local backup, and Steam Cloud: pick the NEWEST valid & checksum-verified save!
+	var candidates: Array[Dictionary] = []
+	var local_main := _parse_valid_save(_read_file_text(path))
+	if not local_main.is_empty():
+		candidates.append(local_main)
+	var local_bak := _parse_valid_save(_read_file_text(bak_path))
+	if not local_bak.is_empty():
+		candidates.append(local_bak)
 	if custom_path.is_empty() and SteamAdapter != null and SteamAdapter.steam_available:
-		raw = SteamAdapter.cloud_read_text(CLOUD_FILE)
+		var cloud_d := _parse_valid_save(SteamAdapter.cloud_read_text(CLOUD_FILE))
+		if not cloud_d.is_empty():
+			candidates.append(cloud_d)
 
-	if raw.is_empty() and FileAccess.file_exists(path):
-		var f := FileAccess.open(path, FileAccess.READ)
-		if f != null:
-			raw = f.get_as_text()
-			f.close()
-
-	if raw.is_empty() and custom_path.is_empty() and FileAccess.file_exists(BACKUP_PATH):
-		var fb := FileAccess.open(BACKUP_PATH, FileAccess.READ)
-		if fb != null:
-			raw = fb.get_as_text()
-			fb.close()
-
-	if not raw.is_empty():
-		var parsed = JSON.parse_string(raw)
-		if typeof(parsed) == TYPE_DICTIONARY and parsed.has("cats") and not (parsed["cats"] as Array).is_empty():
-			return _migrate_and_fill_defaults(parsed, world_width)
+	if not candidates.is_empty():
+		var best: Dictionary = candidates[0]
+		for i in range(1, candidates.size()):
+			if _is_newer_save(candidates[i], best):
+				best = candidates[i]
+		return _migrate_and_fill_defaults(best, world_width)
 
 	return make_starter_save(world_width)
 
-static func write_save(data: Dictionary, custom_path: String = "") -> bool:
+## True Atomic Save Pipeline:
+## 1) Write full payload + monotonic revision + SHA-256 checksum to same-dir .tmp
+## 2) Flush, close, re-read & verify byte length > 0 + JSON + checksum
+## 3) Rotate existing valid main save to .bak
+## 4) Atomically replace main file via DirAccess.rename_absolute(.tmp -> main)
+## 5) Mirror to Steam Cloud ONLY after local atomic replacement succeeds!
+static func write_save(data: Dictionary, custom_path: String = "", now_unix_override: int = -1) -> bool:
+	last_error = ""
 	var path := custom_path if not custom_path.is_empty() else SAVE_PATH
+	var tmp_path := path + ".tmp"
+	var bak_path := _backup_path_for(path, custom_path)
+
 	var payload := data.duplicate(true)
-	payload["last_saved_unix"] = int(Time.get_unix_time_from_system())
+	var next_rev := int(data.get("revision", 0)) + 1
+	payload["revision"] = next_rev
+	payload["last_saved_unix"] = now_unix_override if now_unix_override > 0 else int(Time.get_unix_time_from_system())
+	payload["checksum"] = _compute_checksum(payload)
 	var text := JSON.stringify(payload, "\t")
 
-	# Rotate previous save to backup before writing
-	if custom_path.is_empty() and FileAccess.file_exists(path):
-		var prev := FileAccess.open(path, FileAccess.READ)
-		if prev != null:
-			var prev_text := prev.get_as_text()
-			prev.close()
-			var bak := FileAccess.open(BACKUP_PATH, FileAccess.WRITE)
-			if bak != null:
-				bak.store_string(prev_text)
-				bak.close()
-
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
+	# Step 1: Write temporary file
+	var f_tmp := FileAccess.open(tmp_path, FileAccess.WRITE)
+	if f_tmp == null:
+		last_error = "Failed to open tmp save file: %s" % tmp_path
 		return false
-	f.store_string(text)
-	f.close()
+	f_tmp.store_string(text)
+	f_tmp.flush()
+	f_tmp.close()
 
+	# Step 2: Read-back & checksum verification BEFORE touching main save!
+	var verify_raw := _read_file_text(tmp_path)
+	if verify_raw.length() <= 0 or _parse_valid_save(verify_raw).is_empty():
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_path))
+		last_error = "Temp save verification failed (corrupt or empty)"
+		return false
+
+	# Step 3: Rotate existing valid main save to .bak before atomic swap
+	var abs_path := ProjectSettings.globalize_path(path)
+	var abs_tmp := ProjectSettings.globalize_path(tmp_path)
+	var abs_bak := ProjectSettings.globalize_path(bak_path)
+	if FileAccess.file_exists(path):
+		var existing_raw := _read_file_text(path)
+		if not _parse_valid_save(existing_raw).is_empty():
+			var copy_err := DirAccess.copy_absolute(abs_path, abs_bak)
+			if copy_err != OK:
+				var fb := FileAccess.open(bak_path, FileAccess.WRITE)
+				if fb != null:
+					fb.store_string(existing_raw)
+					fb.flush()
+					fb.close()
+
+	# Step 4: Same-directory atomic replace (.tmp -> main)
+	var rename_err := DirAccess.rename_absolute(abs_tmp, abs_path)
+	if rename_err != OK:
+		DirAccess.remove_absolute(abs_tmp)
+		last_error = "Atomic rename failed with error %d" % rename_err
+		return false
+
+	# Commit incremented revision back onto live in-memory save_data!
+	data["revision"] = next_rev
+	data["last_saved_unix"] = payload["last_saved_unix"]
+	data["checksum"] = payload["checksum"]
+
+	# Step 5: Steam Cloud mirror ONLY after local atomic swap succeeded
 	if custom_path.is_empty() and SteamAdapter != null and SteamAdapter.steam_available:
-		SteamAdapter.cloud_write_text(CLOUD_FILE, text)
+		last_cloud_write_ok = SteamAdapter.cloud_write_text(CLOUD_FILE, text)
 
 	return true
+
+## Recursively normalizes a single cat dictionary so nested needs/growth/personality/scalar keys are NEVER missing.
+static func normalize_cat(cat: Dictionary, world_width: float = 1440.0) -> Dictionary:
+	var template: Dictionary = make_starter_save(world_width)["cats"][0]
+	for k in template.keys():
+		if not cat.has(k) or typeof(cat[k]) != typeof(template[k]):
+			if typeof(template[k]) == TYPE_DICTIONARY or typeof(template[k]) == TYPE_ARRAY:
+				cat[k] = template[k].duplicate(true)
+			else:
+				cat[k] = template[k]
+	for nested_key in ["needs", "growth", "personality"]:
+		var def_sub: Dictionary = template[nested_key]
+		var cur_sub: Dictionary = cat[nested_key]
+		for sk in def_sub.keys():
+			if not cur_sub.has(sk):
+				cur_sub[sk] = def_sub[sk]
+	cat["x"] = clampf(float(cat["x"]), 55.0, maxf(120.0, world_width - 55.0))
+	cat["y"] = maxf(0.0, float(cat["y"]))
+	if not cat.has("vx"):
+		cat["vx"] = 0.0
+	if not cat.has("vy"):
+		cat["vy"] = 0.0
+	if not cat.has("prev_x"):
+		cat["prev_x"] = float(cat["x"])
+	if not cat.has("prev_y"):
+		cat["prev_y"] = float(cat["y"])
+	return cat
 
 static func _migrate_and_fill_defaults(loaded: Dictionary, world_width: float) -> Dictionary:
 	var defaults := make_starter_save(world_width)
@@ -183,12 +319,7 @@ static func _migrate_and_fill_defaults(loaded: Dictionary, world_width: float) -
 			loaded["stats"][stk] = def_stats[stk]
 	if loaded.has("owned_skins") and not (loaded["owned_skins"] as Array).has("cyber_egyptian"):
 		(loaded["owned_skins"] as Array).append("cyber_egyptian")
-	for c in loaded.get("cats", []):
-		if typeof(c) == TYPE_DICTIONARY:
-			if not c.has("body_condition"):
-				c["body_condition"] = 5.0
-			if not c.has("body_type_override"):
-				c["body_type_override"] = "auto"
-			if not c.has("pet_arousal"):
-				c["pet_arousal"] = 0.0
+	for i in range(loaded.get("cats", []).size()):
+		if typeof(loaded["cats"][i]) == TYPE_DICTIONARY:
+			loaded["cats"][i] = normalize_cat(loaded["cats"][i], world_width)
 	return loaded

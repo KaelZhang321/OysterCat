@@ -6,11 +6,11 @@ extends RefCounted
 
 const LEG_NAMES := ["LH", "LF", "RH", "RF"] # 0:FarHind, 1:FarFront, 2:NearHind, 3:NearFront
 
-# Strict 180-deg Left/Right Anti-Merge phase table across Walk, Trot & Run (NEVER collapses into 2 legs!)
+# Biomechanical Quadruped Gait Phase Table [LH, LF, RH, RF]
 const GAIT_PHASES := {
-	"walk": [0.00, 0.25, 0.50, 0.75],   # Hildebrand 4-beat lateral sequence (LH -> LF -> RH -> RF)
-	"trot": [0.00, 0.62, 0.50, 0.12],   # Wide diagonal trot (LH+RF vs RH+LF)
-	"gallop": [0.00, 0.68, 0.50, 0.18]  # Wide scissor 4-leg sprint (strict 180-deg opposition per pair!)
+	"walk":   [0.00, 0.25, 0.50, 0.75], # 4-beat lateral sequence (LH -> LF -> RH -> RF)
+	"trot":   [0.00, 0.58, 0.50, 0.08], # Diagonal pairs (LH+RF vs RH+LF) with 2D visual separation
+	"gallop": [0.00, 0.50, 0.18, 0.68]  # Left-lead rotary sprint: 2x 0-paw flight phases + zero near/far leg overlap!
 }
 
 var stride_dist: float = 0.0
@@ -18,6 +18,14 @@ var walk_blend: float = 0.0
 var gait_mode: String = "walk"
 var speed_norm: float = 0.0 # Continuous [0..1] speed blend (0=walk, 0.5=trot, 1=gallop)
 var last_stance_count: int = 4
+
+# Inspector/Debug tunable GaitConfig presets & live tuning multipliers (Sprint 1)
+var walk_cfg: GaitConfig = GaitConfig.make_walk_preset()
+var trot_cfg: GaitConfig = GaitConfig.make_trot_preset()
+var gallop_cfg: GaitConfig = GaitConfig.make_gallop_preset()
+var debug_stride_mult: float = 1.0
+var debug_lift_mult: float = 1.0
+var debug_cycle_mult: float = 1.0
 
 # 5-Phase Causal Target-Driven Tail Chase state (Spec Section 4.2)
 var tail_chase_phase: String = "notice" # notice -> track -> reach -> catch -> release
@@ -43,19 +51,33 @@ static func ground_y_for(idx: int) -> float:
 
 static func compute_continuous_gait_params(spd_norm: float, tlen: float) -> Dictionary:
 	var s := clampf(spd_norm, 0.0, 1.0)
-	var duty := lerpf(float(CatConfig.MOVEMENT["walk_duty"]), float(CatConfig.MOVEMENT["gallop_duty"]), s)
+	var duty: float
+	if s <= 0.5:
+		duty = lerpf(float(CatConfig.MOVEMENT["walk_duty"]), float(CatConfig.MOVEMENT["trot_duty"]), s * 2.0)
+	else:
+		duty = lerpf(float(CatConfig.MOVEMENT["trot_duty"]), float(CatConfig.MOVEMENT["gallop_duty"]), (s - 0.5) * 2.0)
 	var cycle_len := lerpf(float(CatConfig.MOVEMENT["walk_cycle_px"]), float(CatConfig.MOVEMENT["gallop_cycle_px"]), s) * tlen
 	var lift_h := lerpf(float(CatConfig.MOVEMENT["walk_lift"]), float(CatConfig.MOVEMENT["gallop_lift"]), s)
-	# Smooth interlimb phase transition: 0.25 (4-beat walk) -> 0.62 (diagonal trot) -> 0.68 (wide 4-leg gallop)
-	# Left/Right pairs ALWAYS remain strictly 0.50 (180-deg) opposite -> ZERO 2-leg collapse!
-	var blend_f := clampf((s - 0.20) / 0.65, 0.0, 1.0)
-	var smooth_f := blend_f * blend_f * (3.0 - 2.0 * blend_f)
-	var front_off := lerpf(0.25, 0.68, smooth_f)
+	# Smooth 3-stage interlimb phase transition:
+	# s=0.0 Walk [0.00, 0.25, 0.50, 0.75] -> s=0.5 Trot [0.00, 0.58, 0.50, 0.08] -> s=1.0 Gallop [0.14, 0.64, 0.00, 0.50]
+	var phases: Array
+	if s <= 0.5:
+		var u := clampf(s * 2.0, 0.0, 1.0)
+		var sm := u * u * (3.0 - 2.0 * u)
+		var f_off := lerpf(0.25, 0.58, sm)
+		phases = [0.00, f_off, 0.50, fposmod(f_off + 0.50, 1.0)]
+	else:
+		var u := clampf((s - 0.5) * 2.0, 0.0, 1.0)
+		var sm := u * u * (3.0 - 2.0 * u)
+		if sm >= 0.72:
+			phases = [0.00, 0.50, 0.18, 0.68]
+		else:
+			phases = [0.00, lerpf(0.58, 0.50, sm), lerpf(0.50, 0.18, sm), lerpf(0.08, 0.68, sm)]
 	return {
 		"duty": duty,
 		"cycle_len": maxf(16.0, cycle_len),
 		"lift_h": lift_h,
-		"phases": [0.00, front_off, 0.50, fposmod(front_off + 0.50, 1.0)]
+		"phases": phases
 	}
 
 func step(dt: float, phys_vx: float, is_walking: bool, is_gallop: bool, is_airborne: bool, lifecycle_scale: float) -> void:
@@ -91,19 +113,24 @@ func _effective_speed_norm() -> float:
 
 func cycle_length_for(body_profile: Dictionary) -> float:
 	var tlen: float = float(body_profile.get("torso_len", 1.0))
-	return float(compute_continuous_gait_params(_effective_speed_norm(), tlen)["cycle_len"])
+	return maxf(16.0, float(compute_continuous_gait_params(_effective_speed_norm(), tlen)["cycle_len"]) * debug_cycle_mult)
+
+## Unified single gait phase [0..1) shared by all 4 legs AND body/spine/head motion (Audit A-02 fix!)
+func get_gait_phase(body_profile: Dictionary) -> float:
+	return fposmod(stride_dist / maxf(16.0, cycle_length_for(body_profile)), 1.0)
 
 func eval_foot(idx: int, body_profile: Dictionary) -> Dictionary:
 	var tlen: float = float(body_profile.get("torso_len", 1.0))
 	var gp := compute_continuous_gait_params(_effective_speed_norm(), tlen)
-	var cycle_len: float = float(gp["cycle_len"])
+	var cycle_len: float = maxf(16.0, float(gp["cycle_len"]) * debug_cycle_mult)
 	var duty: float = float(gp["duty"])
-	var lift_h: float = float(gp["lift_h"])
+	var lift_h: float = float(gp["lift_h"]) * debug_lift_mult
 	var phases: Array = gp["phases"]
 
 	var base_u := fposmod(stride_dist / cycle_len, 1.0)
 	var u := fposmod(base_u + float(phases[idx]), 1.0)
-	var half_stride := 0.5 * duty * cycle_len
+	var stride_span := maxf(duty * cycle_len, cycle_len * 0.54)
+	var half_stride := 0.5 * stride_span * debug_stride_mult
 	var foot_dx := 0.0
 	var lift := 0.0
 	var swing_u := -1.0
@@ -144,67 +171,61 @@ func get_stance_count(body_profile: Dictionary) -> int:
 	last_stance_count = count
 	return count
 
-## Body Motion Coupling (Spec Section 3.6): verticalOffset, pitch, spineBend, headStabilization, tailFollow
+## Body Motion Coupling (Spec Section 3.6 & Sprint 2 Gallop Flight Suspension):
+## Outputs vertical_offset, pitch, spine_stretch, flight_factor, head_stabilization & tail_follow from single gait phase!
 func compute_body_motion(body_profile: Dictionary, phys_vx: float) -> Dictionary:
-	var cycle_len := maxf(16.0, cycle_length_for(body_profile))
-	var ang := fposmod(stride_dist / cycle_len, 1.0) * TAU
+	var ang := get_gait_phase(body_profile) * TAU
 	var intensity := clampf(absf(phys_vx) / 120.0, 0.0, 1.0) * walk_blend
 	var is_gal := (gait_mode == "gallop")
-	var vert := (-maxf(0.0, sin(ang)) * clampf(absf(phys_vx) * 0.028, 2.2, 7.5) * walk_blend) if is_gal else (-absf(sin(ang)) * float(CatConfig.MOVEMENT["body_bounce"]) * walk_blend)
+	var st_cnt := get_stance_count(body_profile)
+	var flight_f := (1.0 if (is_gal and st_cnt == 0 and walk_blend > 0.4) else 0.0)
+	var vert: float
+	if is_gal:
+		var flight_lift := flight_f * 4.8 * walk_blend
+		vert = (-maxf(0.0, sin(ang * 2.0)) * clampf(absf(phys_vx) * 0.025, 2.4, 6.2) * walk_blend) - flight_lift
+	else:
+		vert = -absf(sin(ang)) * float(CatConfig.MOVEMENT["body_bounce"]) * walk_blend
 	return {
 		"vertical_offset": vert,
-		"pitch": (cos(ang) * 0.068 if is_gal else sin(ang) * 0.024) * walk_blend,
-		"spine_stretch": (sin(ang) * 0.072 if is_gal else cos(ang) * 0.015) * walk_blend,
+		"pitch": (cos(ang) * 0.088 if is_gal else sin(ang) * 0.024) * walk_blend,
+		"spine_stretch": (sin(ang) * 0.105 if is_gal else cos(ang) * 0.015) * walk_blend,
+		"flight_factor": flight_f,
 		"head_stabilization": float(CatConfig.MOVEMENT["head_stability"]) * intensity,
 		"tail_follow": float(CatConfig.ANIMATION["tail_inertia"])
 	}
 
-## Analytical 2-Bone IK with safe distance clamping & controlled bend direction
+## Analytical 2-Bone IK delegating strictly to CatIKController fixed-length solver (ZERO bone stretch!)
 static func solve_two_bone_ik(root: Vector2, target: Vector2, len1: float, len2: float, bend_dir: float) -> Vector2:
-	var to_foot := target - root
-	var dist := clampf(to_foot.length(), absf(len1 - len2) + 0.5, len1 + len2 - 0.15)
-	var base_ang := to_foot.angle()
-	var cos_a := clampf((len1 * len1 + dist * dist - len2 * len2) / maxf(0.001, 2.0 * len1 * dist), -1.0, 1.0)
-	var a := acos(cos_a)
-	var ang := base_ang + a * bend_dir
-	return root + Vector2(cos(ang), sin(ang)) * len1
+	return CatIKController.solve_two_bone_fixed(root, target, len1, len2, bend_dir, 0.98)[1]
 
-## 3-Segment Digitigrade Feline Hindlimb with Engberg & Lundberg F/E1/E2/E3 biomechanical subphases!
-## - E2 (stance_s 0..0.35): load-acceptance yielding flexion (weight-bearing cushion)
-## - E3 (stance_s 0.65..1.0): active terminal push-off extension
-## - F  (swing_u 0..0.60): active stifle flexion shortening limb for clean ground clearance
-static func solve_hind_3seg_bio(hip: Vector2, foot: Vector2, stance_s: float, swing_u: float, is_far: bool) -> Array[Vector2]:
-	var dx := foot.x - hip.x
-	var ground_y := float(CatConfig.APPEARANCE["far_ground_y"]) if is_far else float(CatConfig.APPEARANCE["near_ground_y"])
-	var lift := maxf(0.0, ground_y - foot.y)
-	var in_stance := swing_u < 0.0
-	var e2_yield := sin(clampf(stance_s / 0.35, 0.0, 1.0) * PI) * 0.040 if in_stance else 0.0
-	var e3_extend := clampf((stance_s - 0.65) / 0.35, 0.0, 1.0) * 0.020 if in_stance else 0.0
-	var f_tuck := sin(clampf(swing_u / 0.65, 0.0, 1.0) * PI) if not in_stance else 0.0
-
-	var stifle := hip + Vector2(
-		2.8 + clampf(dx * 0.16, -2.2, 2.4) + f_tuck * 2.0,
-		8.8 - clampf(lift * 0.18, 0.0, 2.4) - f_tuck * 1.8 + e2_yield * 20.0
-	)
-	var dist := maxf(8.0, (foot - stifle).length())
-	var slack := clampf(1.028 + e2_yield - e3_extend + f_tuck * 0.058, 1.010, 1.11)
-	var hock := solve_two_bone_ik(stifle, foot, dist * 0.52 * slack, dist * 0.48 * slack, 1.0)
-	return [hip, stifle, hock, foot]
+## 3-Segment Digitigrade Feline Hindlimb delegating to fixed-bone-length CatIKController!
+static func solve_hind_3seg_bio(
+	hip: Vector2,
+	foot: Vector2,
+	stance_s: float,
+	swing_u: float,
+	is_far: bool,
+	appearance: CatAppearanceConfig = null
+) -> Array[Vector2]:
+	var lens := appearance.get_hind_lengths() if appearance != null else Vector3(10.2, 13.2, 12.2)
+	var reach := appearance.max_reach_ratio if appearance != null else 0.96
+	return CatIKController.solve_hind_3seg_fixed(hip, foot, lens, stance_s, swing_u, is_far, reach)
 
 static func solve_hind_3seg(hip: Vector2, foot: Vector2, is_far: bool) -> Array[Vector2]:
 	return solve_hind_3seg_bio(hip, foot, 0.5, -1.0, is_far)
 
-## 3-Segment Digitigrade Feline Forelimb with E2 stance load cushion & graceful F-phase wrist curl!
-static func solve_front_3seg_bio(shoulder: Vector2, foot: Vector2, stance_s: float, swing_u: float, _is_far: bool) -> Array[Vector2]:
-	var in_stance := swing_u < 0.0
-	var e2_yield := sin(clampf(stance_s / 0.35, 0.0, 1.0) * PI) * 0.028 if in_stance else 0.0
-	var curl := sin(clampf(swing_u / 0.78, 0.0, 1.0) * PI) if not in_stance else 0.0
-	var wrist := foot + Vector2(-0.8 + curl * 2.2, -4.4 - curl * 1.4 + e2_yield * 12.0)
-	var paw := wrist + Vector2(0.8 - curl * 2.6, 4.4 + curl * 0.4 - e2_yield * 12.0)
-	var dist := maxf(8.0, (wrist - shoulder).length())
-	var slack := clampf(1.014 + e2_yield + curl * 0.068, 1.008, 1.10)
-	var elbow := solve_two_bone_ik(shoulder, wrist, dist * 0.48 * slack, dist * 0.52 * slack, 1.0)
-	return [shoulder, elbow, wrist, paw]
+## 3-Segment Digitigrade Feline Forelimb delegating to fixed-bone-length CatIKController!
+static func solve_front_3seg_bio(
+	shoulder: Vector2,
+	foot: Vector2,
+	stance_s: float,
+	swing_u: float,
+	_is_far: bool,
+	appearance: CatAppearanceConfig = null
+) -> Array[Vector2]:
+	var lens := appearance.get_fore_lengths() if appearance != null else Vector3(13.9, 14.3, 4.6)
+	var reach := appearance.max_reach_ratio if appearance != null else 0.96
+	return CatIKController.solve_front_3seg_fixed(shoulder, foot, lens, stance_s, swing_u, reach)
 
 static func solve_front_3seg(shoulder: Vector2, foot: Vector2, swing_u: float, is_far: bool) -> Array[Vector2]:
 	return solve_front_3seg_bio(shoulder, foot, 0.5, swing_u, is_far)

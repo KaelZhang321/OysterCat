@@ -34,6 +34,7 @@ var _onboard_panel: PanelContainer
 var _onboard_title: Label
 var _onboard_body: Label
 var _perf_hud: Label
+var _debug_ctrl: CatDebugController
 var _cat_context_menu: PopupMenu
 var _context_cat_id: String = ""
 
@@ -102,6 +103,10 @@ func _build_scene_layers() -> void:
 
 	_dashboard = DashboardPanel.new()
 	_ui_layer.add_child(_dashboard)
+
+	_debug_ctrl = CatDebugController.new()
+	_debug_ctrl.single_frame_requested.connect(_step_single_debug_frame)
+	add_child(_debug_ctrl)
 
 func _build_corner_badge() -> void:
 	_corner_pill = PanelContainer.new()
@@ -322,6 +327,9 @@ func _sync_layout_to_usable_rect(area: Rect2) -> void:
 	_event_renderer.floor_y = floor_y
 	_event_renderer.world_size = area.size
 	_play_tools.floor_y = floor_y
+	if _debug_ctrl != null:
+		_debug_ctrl.floor_y = floor_y
+		_debug_ctrl.world_size = area.size
 	_corner_pill.position = Vector2(area.size.x - 392.0, area.size.y - 38.0)
 	_toast_panel.position = Vector2(area.size.x - 344.0, 22.0)
 	_onboard_panel.position = Vector2(area.size.x * 0.5 - 175.0, area.size.y - 260.0)
@@ -363,7 +371,13 @@ func _process(delta: float) -> void:
 		rig.visible = not bool(cat.get("is_away_exploring", false))
 		if rig.visible:
 			rig.is_hovered = (not _dashboard.visible) and (not WindowController.ghost_mode) and rig.get_hit_rect().has_point(cursor)
-			rig.sync_from_model(cat, floor_y, delta, cursor, GameManager.typing_pulse, GameManager.typing_left_paw)
+			if not GameManager.debug_paused:
+				rig.sync_from_model(cat, floor_y, delta, cursor, GameManager.typing_pulse, GameManager.typing_left_paw)
+			else:
+				rig._overlay_node.queue_redraw()
+
+	if _debug_ctrl != null:
+		_debug_ctrl.sync_to_rigs(_cat_rigs)
 
 	for old_id in _cat_rigs.keys():
 		if not active_ids.has(old_id):
@@ -411,12 +425,19 @@ func _process(delta: float) -> void:
 
 	WindowController.is_popup_open = is_instance_valid(_cat_context_menu) and _cat_context_menu.visible
 	var always_rects: Array[Rect2] = [Rect2(_corner_pill.position, _corner_pill.size)]
+	if _debug_ctrl != null:
+		var dbg_rect := _debug_ctrl.get_panel_rect()
+		if dbg_rect.size.x > 1.0:
+			hit_rects.append(dbg_rect)
+			always_rects.append(dbg_rect)
 	WindowController.set_interactive_rects(hit_rects, always_rects)
 	_corner_fish_lbl.text = "🐟%d" % int(GameManager.save_data["fish_coins"])
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var k := event as InputEventKey
+		if _debug_ctrl != null and _debug_ctrl.handle_key_event(k):
+			return
 		if (k.meta_pressed or k.ctrl_pressed) and not k.shift_pressed and k.keycode == KEY_Q:
 			WindowController.request_clean_quit()
 			return
@@ -642,6 +663,22 @@ func _capture_snapshot(caption: String) -> void:
 		GameManager.push_toast("📷 抓拍成功！", "%s（已保存至图鉴与相册）" % caption, "#38BDF8")
 		if _dashboard.visible:
 			_dashboard.refresh_all()
+
+func _step_single_debug_frame() -> void:
+	if GameManager.save_data.is_empty():
+		return
+	var dt := CatPhysicsSolver.FIXED_DT
+	var cursor := WindowController.get_local_mouse_position()
+	var floor_y := _get_floor_y()
+	GameManager.step(dt, cursor, Time.get_datetime_dict_from_system()["hour"])
+	for cat in GameManager.save_data["cats"]:
+		var cid := str(cat["id"])
+		if _cat_rigs.has(cid):
+			var rig: CatRig2D = _cat_rigs[cid]
+			if rig.visible:
+				rig.sync_from_model(cat, floor_y, dt, cursor, GameManager.typing_pulse, GameManager.typing_left_paw)
+	if _debug_ctrl != null:
+		_debug_ctrl.sync_to_rigs(_cat_rigs)
 
 func _on_toast_pushed(title: String, subtitle: String, accent: String) -> void:
 	_toast_title.text = title

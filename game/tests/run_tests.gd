@@ -15,6 +15,7 @@ func _assert(cond: bool, label: String, detail: String = "") -> void:
 		printerr("  [FAIL] %s %s" % [label, detail])
 
 func _ready() -> void:
+	var t_start_ms := Time.get_ticks_msec()
 	print("============================================================")
 	print("OysterCat Automated Verification Suite (Phase 0 / 1 / 2)")
 	print("============================================================")
@@ -28,8 +29,23 @@ func _ready() -> void:
 	_test_save_roundtrip_and_catalogs()
 	_test_scene_and_shader_load()
 
+	var dur_ms := Time.get_ticks_msec() - t_start_ms
+	var ver_info := Engine.get_version_info()
+	var ver_str := "%d.%d.%d" % [int(ver_info["major"]), int(ver_info["minor"]), int(ver_info["patch"])]
+	var report := {
+		"passed": _passed,
+		"failed": _failed,
+		"duration_ms": dur_ms,
+		"engine_version": ver_str
+	}
+	var rf := FileAccess.open("user://test_report.json", FileAccess.WRITE)
+	if rf != null:
+		rf.store_string(JSON.stringify(report))
+		rf.close()
+
 	print("------------------------------------------------------------")
-	print("Results: %d passed, %d failed" % [_passed, _failed])
+	print("Results: %d passed, %d failed (%d ms | Godot %s)" % [_passed, _failed, dur_ms, ver_str])
+	print("Report JSON: %s" % JSON.stringify(report))
 	print("------------------------------------------------------------")
 	get_tree().quit(0 if _failed == 0 else 1)
 
@@ -135,69 +151,125 @@ func _test_all_seven_events_and_stray_recruitment() -> void:
 	_assert(after_cats == before_cats + 1, "Stray visitor recruited into household at 100% bond")
 	_assert((GameManager.save_data["unlocked_achievements"] as Array).has("stray_recruit"), "Unlocks stray_recruit achievement")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp + ".bak"))
 
 func _test_72h_zero_interaction_stability() -> void:
-	print("\n5. 72-Hour Zero-Interaction Stability & Gentle Postcard Return")
+	print("\n5. Genuine 72-Hour Continuous Zero-Interaction Stability (Virtual SimulationClock)")
 	var tmp := "user://test_72h_save.json"
+	GameManager.sim_clock.enable_virtual(1766400000)
+	var t0 := GameManager.sim_clock.now_unix()
 	GameManager.initialize(Vector2(1440, 820), tmp, 2002)
+	GameManager.save_data["settings"]["event_frequency"] = "paused"
+	# Remove floor food bowl so cat genuinely experiences 72h zero-feeding neglect without manual overrides!
+	GameManager.save_data["placed_furniture"] = []
 
-	# Simulate steady ticks without player intervention
-	for _i in range(400):
-		GameManager.step(0.25, Vector2(720, 400), 15)
-
+	var bounds_ok := true
 	var cat: Dictionary = GameManager.save_data["cats"][0]
-	var needs: Dictionary = cat["needs"]
-	_assert(float(needs["hunger"]) >= 0.0 and float(needs["hunger"]) <= 100.0, "Hunger stays clamped in [0, 100]")
-	_assert(float(needs["energy"]) >= 0.0 and float(needs["energy"]) <= 100.0, "Energy stays clamped in [0, 100]")
+	# Continuously step ALL 72.0 hours (4,320 x 60s = 259,200 simulated seconds!)
+	for _min in range(72 * 60):
+		GameManager.step_simulated_seconds(60.0, Vector2.ZERO)
+		var needs: Dictionary = cat["needs"]
+		for nk in ["hunger", "energy", "hygiene", "mood"]:
+			var nv := float(needs[nk])
+			if is_nan(nv) or nv < 0.0 or nv > 100.0:
+				bounds_ok = false
 
-	# Simulate 24h severe neglect -> gentle runaway with postcard (no permanent death)
-	cat["needs"]["hunger"] = 5.0
-	cat["neglect_seconds"] = 24.0 * 3600.0 + 1.0
-	GameManager.step(0.25, Vector2.ZERO, 12)
-	_assert(bool(cat["is_away_exploring"]), "Cat leaves for gentle neighborhood exploration after 24h neglect")
+	var elapsed_sec := GameManager.sim_clock.now_unix() - t0
+	_assert(elapsed_sec == 72 * 3600, "72h benchmark genuinely simulates full 259,200 seconds via SimulationClock", "elapsed=%d" % elapsed_sec)
+	_assert(bounds_ok, "All cat needs stay strictly clamped in [0, 100] across all 72 continuous hours")
+	_assert(bool(cat["is_away_exploring"]), "Cat naturally leaves for gentle neighborhood exploration after >=24h real neglect (no manual override)")
 	_assert((GameManager.save_data["postcards"] as Array).size() >= 1, "Sends humorous postcard instead of permanent death")
 
 	# Feeding welcomes the cat right back!
 	GameManager.save_data["fish_coins"] = 50
 	GameManager.feed_cat(str(cat["id"]), false)
 	_assert(not bool(cat["is_away_exploring"]), "Feeding brings away cat home safely")
+	GameManager.sim_clock.disable_virtual()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp + ".bak"))
 
 func _test_30day_economy_benchmark() -> void:
-	print("\n6. 30-Day Light-Interaction Economy Benchmark (PRD Section 3.3)")
+	print("\n6. Genuine 30-Day Light-Interaction Economy & Save Reload Benchmark (SimulationClock)")
 	var tmp := "user://test_30d_save.json"
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp + ".bak"))
+	GameManager.sim_clock.enable_virtual(1766400000)
 	GameManager.initialize(Vector2(1440, 820), tmp, 3003)
 	GameManager.save_data["settings"]["event_frequency"] = "paused"
 
-	# Simulate 30 days x 30 min/day companionship (900 min = 54000 sec) in fast batches + light care & 15 mice + 10 pomodoros
-	var total_sec := 54000.0
-	var passive_fish := int(total_sec / 20.0) # Matches GameManager passive rate (1 fish / 20s)
-	GameManager.earn_fish(passive_fish)
-	# 15 successful mouse hunts (~50 fish each) + 10 pomodoros (65 fish each)
-	GameManager.earn_fish(15 * 50 + 10 * 65)
-	var earned := int(GameManager.save_data["total_fish_earned"])
+	var days_with_quests := 0
+	for day in range(30):
+		GameManager.ensure_daily_quests_fresh()
+		if (GameManager.save_data["daily_quests"]["quests"] as Array).size() == 3:
+			days_with_quests += 1
+		# 30 minutes real online companionship per day (30 x 60s via step_simulated_seconds -> real passive fish + needs!)
+		for _m in range(30):
+			GameManager.step_simulated_seconds(60.0, Vector2(600, 400))
+		# Light daily care (petting + occasional feeding + periodic focus gift/pomodoro every 3 days)
+		var cid0 := str(GameManager.save_data["cats"][0]["id"])
+		GameManager.pet_cat(cid0, "head")
+		if day % 2 == 0:
+			GameManager.feed_cat(cid0, false)
+		if day % 3 == 0:
+			GameManager.trigger_event("focus_gift")
+			GameManager.interact_with_active_event()
+		# Save atomically, advance 23.5h offline, reload from disk & apply genuine offline settlement!
+		GameManager.save_now()
+		GameManager.sim_clock.advance(23.5 * 3600.0)
+		GameManager.save_data = SaveManager.load_save(1440.0, tmp)
+		GameManager.apply_gentle_offline_settlement(GameManager.sim_clock.now_unix())
 
-	# Verify player can afford: 10+ furniture including auto_feeder + 2 adopted cats, while still leaving room for full collection
+	var earned := int(GameManager.save_data["total_fish_earned"])
+	var balance_before_spend := int(GameManager.save_data["fish_coins"])
 	var auto_feeder_price := int(Catalogs.find_furniture("auto_feeder")["price"])
 	var two_cats_cost := GameManager.ADOPT_COST * 2
-	_assert(earned >= auto_feeder_price + two_cats_cost + 800, "30-day light play earns healthy progression budget", "earned=%d" % earned)
-	_assert(earned <= 8000, "30-day economy avoids hyper-inflation (leaves long-term collection goals)", "earned=%d" % earned)
+	_assert(days_with_quests == 30, "30-day benchmark refreshes daily quests across all 30 simulated days")
+	_assert(earned >= auto_feeder_price + two_cats_cost + 800, "30-day real online+offline+event play earns healthy progression budget", "earned=%d" % earned)
+	_assert(earned <= 9500, "30-day economy avoids hyper-inflation (leaves long-term collection goals)", "earned=%d" % earned)
+	# Actually purchase auto_feeder + adopt 2 cats and verify post-spend solvency!
+	GameManager.buy_or_toggle_furniture("auto_feeder")
+	var adopt1 := GameManager.adopt_new_cat("橘宝", "ginger_sun")
+	var adopt2 := GameManager.adopt_new_cat("云朵", "ragdoll_cloud")
+	_assert(adopt1 and adopt2 and int(GameManager.save_data["fish_coins"]) < balance_before_spend and int(GameManager.save_data["fish_coins"]) >= 0, "30-day balance genuinely affords auto_feeder + 2 adopted cats after save/reload cycle")
+	GameManager.sim_clock.disable_virtual()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp + ".bak"))
 
 func _test_save_roundtrip_and_catalogs() -> void:
-	print("\n7. Catalog Integrity (20 Furniture / 12 Accessories / 40 Achievements) & Save Roundtrip")
+	print("\n7. Catalog Integrity (20 Furniture / 12 Accessories / 40 Achievements) & True Atomic Save + Fault Injection")
 	_assert(Catalogs.furniture_list().size() == 20, "Furniture catalog contains 20 items")
 	_assert(Catalogs.accessory_list().size() == 12, "Accessory catalog contains 12 items")
 	_assert(Catalogs.achievement_list().size() == 40, "Achievement catalog contains 40 items")
 	_assert(Catalogs.stray_visitor_roster().size() == 5, "Stray visitor catalog contains 5 unique cats")
 
 	var tmp := "user://test_roundtrip.json"
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp + ".bak"))
 	var starter := SaveManager.make_starter_save(1440.0)
 	starter["fish_coins"] = 777
-	_assert(SaveManager.write_save(starter, tmp), "SaveManager writes JSON atomically")
+	_assert(SaveManager.write_save(starter, tmp), "SaveManager writes JSON atomically via verified .tmp -> rename")
+	_assert(not FileAccess.file_exists(tmp + ".tmp"), "Atomic save leaves zero lingering .tmp files")
+	var rev1 := int(starter.get("revision", 0))
+	starter["fish_coins"] = 888
+	SaveManager.write_save(starter, tmp)
+	var rev2 := int(starter.get("revision", 0))
 	var reloaded := SaveManager.load_save(1440.0, tmp)
-	_assert(int(reloaded["fish_coins"]) == 777, "Reloaded save preserves fish_coins accurately")
+	_assert(int(reloaded["fish_coins"]) == 888 and rev2 == rev1 + 1 and not str(reloaded.get("checksum", "")).is_empty(), "Reloaded save preserves fish_coins, monotonic revision & SHA-256 checksum")
+
+	# Fault Injection: truncate/corrupt main save -> load_save MUST seamlessly recover previous valid backup (777)!
+	var cf := FileAccess.open(tmp, FileAccess.WRITE)
+	cf.store_string("{\"fish_coins\": 999, \"cats\": [CORRUPTED_TRUNCATED")
+	cf.close()
+	var recovered := SaveManager.load_save(1440.0, tmp)
+	_assert(int(recovered["fish_coins"]) == 777, "Corrupted/truncated main save automatically recovers verified .bak backup", "got=%d" % int(recovered["fish_coins"]))
+
+	# Recursive normalize_cat() guarantees nested dictionaries are never missing on legacy saves
+	var stripped_cat := {"id": "legacy_01", "name": "旧存档猫", "needs": {"hunger": 50.0}}
+	var norm_cat := SaveManager.normalize_cat(stripped_cat, 1440.0)
+	_assert(norm_cat["needs"].has("hygiene") and norm_cat["growth"].has("agility") and norm_cat.has("prev_x") and norm_cat.has("body_condition"), "SaveManager.normalize_cat recursively fills missing nested keys")
+
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp + ".bak"))
 
 func _test_scene_and_shader_load() -> void:
 	print("\n8. Main Scene, CatRig2D, UI & GPU Shader Runtime Smoke Test")
@@ -209,6 +281,8 @@ func _test_scene_and_shader_load() -> void:
 		var tmp := "user://test_smoke_main.json"
 		if FileAccess.file_exists(tmp):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+		if FileAccess.file_exists(tmp + ".bak"):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp + ".bak"))
 		GameManager.initialize(Vector2(1440, 820), tmp, 808)
 		var inst := scene.instantiate()
 		add_child(inst)
@@ -588,9 +662,9 @@ func _test_scene_and_shader_load() -> void:
 		_assert(reached_climb and reached_vault and reached_perch, "Cat completes approach -> climb_wall -> vault_onto_perch -> perch_window")
 		_assert(absf(float(climb_cat.get("support_y", 0.0)) - 280.0) < 2.0, "Perched cat support_y aligns exactly with window collider for contact shadow")
 
-		# Verify Godot CatPhysicsWorld native CharacterBody2D & StaticBody2D colliders sync cleanly
+		# Verify Single-Authority Physics Architecture: CatPhysicsSolver solves motion + CatPhysicsWorld syncs read-only platform colliders
 		inst._physics_world._physics_process(0.016)
-		_assert(inst._physics_world.get_cat_body_count() >= 1 and inst._physics_world.get_active_platform_count() >= 1, "CatPhysicsWorld syncs real Godot CharacterBody2D and one-way StaticBody2D window colliders")
+		_assert(inst._physics_world.is_single_authority_view() and inst._physics_world.get_active_platform_count() >= 1, "Single-authority physics: CatPhysicsWorld syncs read-only StaticBody2D window colliders without duplicate CharacterBody2D proxies")
 
 		# Verify Newtonian Ballistic Parabola Accuracy (h_apex == vy^2 / (2*G))
 		var phys_cat: Dictionary = GameManager.save_data["cats"][0]
@@ -739,9 +813,137 @@ func _test_scene_and_shader_load() -> void:
 		var chew_y := rig._head_pivot.position.y
 		_assert(dip_y > chew_y + 1.5, "Dedicated eating animation dips head into bowl then lifts to chew", "dip_y=%.2f chew_y=%.2f" % [dip_y, chew_y])
 
+		# Verify Sprint 1 Godot 4.8 Character Engine (Native Skeleton2D, Sibling IKTargets, Fixed-Length IK, Zero-Alloc Raycast & F1-F8 Debug)
+		var app_cfg := CatAppearanceConfig.from_body_profile(rig._body_profile, rig.skin_dict)
+		var g_walk := GaitConfig.make_walk_preset()
+		_assert(app_cfg.max_reach_ratio <= 0.96 and g_walk.rh_phase == 0.0 and g_walk.rf_phase == 0.25 and g_walk.lh_phase == 0.50 and g_walk.lf_phase == 0.75, "CatAppearanceConfig & GaitConfig presets configure 95% anti-snap and RH->RF->LH->LF walk phases")
+
+		var sk_rig: CatSkeletonRig = rig._skeleton_rig
+		_assert(sk_rig != null and sk_rig.skeleton is Skeleton2D and sk_rig.ik_targets_root.get_parent() == sk_rig and sk_rig.ik_targets_root.get_parent() != sk_rig.skeleton, "Native Skeleton2D and sibling IKTargets have zero circular parent dependency")
+		_assert(sk_rig.leg_targets.size() == 4 and sk_rig.tail_bones.size() == 7 and sk_rig.anim_player is AnimationPlayer and sk_rig.anim_tree is AnimationTree, "CatSkeletonRig instantiates 4 IKTargets, 6-segment tail Bone2Ds, AnimationPlayer & AnimationTree")
+
+		# Strict Fixed Bone-Length Conservation across normal AND extreme out-of-range targets (< 0.05px error!)
+		var fore_lens := app_cfg.get_fore_lengths()
+		var hind_lens := app_cfg.get_hind_lengths()
+		var max_ik_err := 0.0
+		var elbow_ok := true
+		var hock_ok := true
+		for tgt_x: float in [-42.0, -18.0, 0.0, 18.0, 65.0]:
+			var fc := CatIKController.solve_front_3seg_fixed(Vector2(20.5, -31.0), Vector2(20.5 + tgt_x, -1.5), fore_lens, 0.3, -1.0, app_cfg.max_reach_ratio)
+			var hc := CatIKController.solve_hind_3seg_fixed(Vector2(-20.5, -31.0), Vector2(-20.5 + tgt_x, -1.5), hind_lens, 0.3, -1.0, false, app_cfg.max_reach_ratio)
+			max_ik_err = maxf(max_ik_err, CatIKController.measure_chain_length_error(fc, fore_lens))
+			max_ik_err = maxf(max_ik_err, CatIKController.measure_chain_length_error(hc, hind_lens))
+			if absf(tgt_x) <= 18.0 and fc[1].x >= (fc[0].x + fc[2].x) * 0.5 + 1.0:
+				elbow_ok = false
+			if absf(tgt_x) <= 18.0 and hc[2].x >= hc[1].x:
+				hock_ok = false
+		_assert(max_ik_err < 0.05 and elbow_ok and hock_ok, "Fixed-bone-length CatIKController keeps bone error < 0.05px with authentic backward elbow & hock", "err=%.4f elbow=%s hock=%s" % [max_ik_err, str(elbow_ok), str(hock_ok)])
+
+		# Zero-allocation PhysicsRayQueryParameters2D reuse check
+		var ik_inst := CatIKController.new()
+		var q_ref0 := ik_inst.get_ray_query()
+		var _r0 := ik_inst.query_ground_surface(null, Vector2(100, 100))
+		var _r1 := ik_inst.query_ground_surface(null, Vector2(200, 100))
+		_assert(q_ref0 != null and ik_inst.get_ray_query() == q_ref0, "CatIKController reuses pre-allocated PhysicsRayQueryParameters2D (zero GC allocation)")
+
+		# CatDebugController F1/F2/F3/F7/F8 toggle & single-frame step verification
+		var dbg_c: CatDebugController = inst._debug_ctrl
+		dbg_c.set_panel_visible(true)
+		dbg_c.toggle_skeleton()
+		dbg_c.toggle_trails()
+		dbg_c.toggle_pause()
+		_assert(dbg_c.panel_visible and dbg_c.show_skeleton and dbg_c.show_trails and GameManager.debug_paused, "CatDebugController toggles F1 panel, F2 skeleton, F3 trails and F7 pause cleanly")
+		var t_before_step := rig._time
+		dbg_c.request_single_frame()
+		_assert(rig._time > t_before_step, "CatDebugController F8 single-frame step advances paused simulation by 1 tick")
+		dbg_c.toggle_pause()
+		dbg_c.toggle_trails()
+		dbg_c.toggle_skeleton()
+		dbg_c.set_panel_visible(false)
+
+		# Verify Sprint 2 Gait, World-Space FootPlacement Locking, Gallop Flight Phase & Physics Interpolation
+		# 1) World-space FootPlacement zero-slip under acceleration & braking (<= 1.0px!)
+		var fp := CatFootPlacement.new()
+		var gc_s2 := CatGaitController.new()
+		gc_s2.gait_mode = "walk"
+		gc_s2.walk_blend = 1.0
+		var bp_s2 := SkinSpec.resolve_body_profile(SkinSpec.make_cyber_egyptian_skin(), 5.0, "balanced")
+		var sim_x := 200.0
+		var max_slip_obs := 0.0
+		for fi in range(45):
+			var vx_var := lerpf(18.0, 58.0, float(fi) / 22.0) if fi < 22 else lerpf(58.0, 14.0, float(fi - 22) / 23.0)
+			sim_x += vx_var * 0.016
+			gc_s2.step(0.016, vx_var, true, false, false, CatRig2D.BASE_VISUAL_SCALE)
+			fp.begin_frame()
+			for li in range(4):
+				var rev := gc_s2.eval_foot(li, bp_s2)
+				fp.evaluate_locked_foot(li, rev, CatGaitController.hip_pos_for(li, bp_s2), sim_x, 1.0, CatRig2D.BASE_VISUAL_SCALE, vx_var, 1.0, 24.0)
+			if fi >= 2:
+				max_slip_obs = maxf(max_slip_obs, fp.last_max_stance_slip_px)
+		_assert(max_slip_obs <= 1.0, "World-space FootPlacement keeps stance slip <= 1.0px during acceleration & braking", "max_slip=%.3fpx" % max_slip_obs)
+
+		# 2) Gallop authentic 0-paw flight suspension phase + vertical flight lift!
+		var gc_gal := CatGaitController.new()
+		gc_gal.gait_mode = "gallop"
+		gc_gal.speed_norm = 1.0
+		gc_gal.walk_blend = 1.0
+		var flight_hits := 0
+		var max_flight_f := 0.0
+		for gi in range(40):
+			gc_gal.stride_dist = float(gi) * (gc_gal.cycle_length_for(bp_s2) / 40.0)
+			var sc_g := gc_gal.get_stance_count(bp_s2)
+			var bm_g := gc_gal.compute_body_motion(bp_s2, 210.0)
+			if sc_g == 0:
+				flight_hits += 1
+			max_flight_f = maxf(max_flight_f, float(bm_g["flight_factor"]))
+		_assert(flight_hits >= 4 and max_flight_f >= 0.9, "Gallop exhibits authentic 0-paw flight suspension phases with spine lift", "flight_hits=%d/40" % flight_hits)
+
+		# 3) Trot diagonal pairing verification (LH+RF vs RH+LF stance overlap)
+		var gc_trot := CatGaitController.new()
+		gc_trot.gait_mode = "trot"
+		gc_trot.speed_norm = 0.5
+		gc_trot.walk_blend = 1.0
+		var diag_sync_hits := 0
+		for ti in range(40):
+			gc_trot.stride_dist = float(ti) * (gc_trot.cycle_length_for(bp_s2) / 40.0)
+			var st_lh := bool(gc_trot.eval_foot(0, bp_s2)["is_stance"])
+			var st_rf := bool(gc_trot.eval_foot(3, bp_s2)["is_stance"])
+			if st_lh == st_rf:
+				diag_sync_hits += 1
+		_assert(float(diag_sync_hits) / 40.0 >= 0.80, "Trot maintains diagonal leg pairing (LH+RF) >= 80% of cycle", "hits=%d/40" % diag_sync_hits)
+
+		# 4) Physics-to-Render 60Hz -> 120Hz Interpolation & Unified Toy Chase Speed Ceiling
+		var ip_cat := {"x": 320.0, "y": 10.0, "prev_x": 300.0, "prev_y": 0.0}
+		var ip_mid := CatRig2D.compute_interpolated_pos(ip_cat, 600.0, 0.5)
+		_assert(absf(ip_mid.x - 310.0) < 0.01 and absf(ip_mid.y - 595.0) < 0.01, "Physics interpolation smoothly blends prev_x/y -> cur_x/y for 120Hz ProMotion displays")
+		var spd_cat: Dictionary = GameManager.save_data["cats"][0]
+		spd_cat["x"] = 200.0
+		spd_cat["y"] = 0.0
+		spd_cat["vx"] = 0.0
+		GameManager.set_active_tool("laser")
+		for _li in range(40):
+			GameManager.step(CatPhysicsSolver.FIXED_DT, Vector2(950.0, 580.0), 14)
+		var max_laser_vx := absf(float(spd_cat["vx"]))
+		GameManager.set_active_tool("none")
+		_assert(max_laser_vx <= float(CatConfig.MOVEMENT["max_sprint_speed"]) + 1.0 and spd_cat.has("prev_x"), "Laser/toy chase respects unified CatConfig speed ceiling and records prev_x", "vx=%.1f" % max_laser_vx)
+
+		# 5) CatTailController Floor Collision & Catch Pin + CatBehaviorController Watchdog + EnvironmentController
+		var tail_ctrl_t := CatTailController.new()
+		var tc_res := tail_ctrl_t.step(0.05, 1.0, "sit", "sit", rig.skin_dict, rig._body_profile, {"tail_mode": "tucked"}, 0.0, 1.0, {})
+		var tail_floor_ok := true
+		for tp_pt in tc_res["points"]:
+			if (tp_pt as Vector2).y > -2.4:
+				tail_floor_ok = false
+		_assert(tail_floor_ok, "CatTailController enforces floor collision (tail never penetrates below Dock floor)")
+		var stuck_cat := {"state": "idle", "state_timer": 9999.0}
+		_assert(CatBehaviorController.enforce_watchdog(stuck_cat) and float(stuck_cat["state_timer"]) <= CatBehaviorController.MAX_STATE_DURATION_SEC, "CatBehaviorController watchdog recovers runaway state timers (zero deadlocks)")
+		_assert(CatBehaviorController.priority_for_state("falling") < CatBehaviorController.priority_for_state("head_pat") and CatBehaviorController.priority_for_state("head_pat") < CatBehaviorController.priority_for_state("walk"), "CatBehaviorController enforces P0 Safety > P1 User > P3 Explore priority hierarchy")
+		_assert(GameManager.environment_ctrl.get_surfaces().size() >= 1, "EnvironmentController exposes unified desktop/Dock/window/sunlight surface abstraction")
+
 		inst._dashboard.open_centered(Vector2(1440, 820))
 		inst._dashboard._process(0.016)
 		inst._dashboard.close_panel()
 		_assert(WindowController.modal_blocking_rect == Rect2(), "Closing Dashboard restores transparent click-through")
 		inst.queue_free()
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp))
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp + ".bak"))

@@ -1,9 +1,11 @@
 class_name CatPhysicsWorld
 extends Node2D
 
-## Real Godot 2D Physics World Synchronizer (StaticBody2D colliders + CharacterBody2D cat proxies)
-## Keeps native Godot PhysicsServer2D colliders (desktop floor above Dock, screen left/right walls,
-## dynamic one-way macOS window ledges & furniture platforms) synchronized every fixed physics tick (60 Hz).
+## Single-Authority Environment Surface Collider View (Code Review P0-3 Fix!)
+## Authoritative cat motion is solved exclusively by deterministic CatPhysicsSolver (single source of truth!).
+## This node maintains read-only StaticBody2D colliders (desktop floor above Dock, screen left/right walls,
+## and dynamic one-way window/furniture platforms) for zero-alloc IK raycasts & debug collision visualization,
+## with ZERO redundant/fake CharacterBody2D cat proxies writing duplicate positions.
 
 var world_size: Vector2 = Vector2(1440, 820)
 var floor_y: float = 798.0
@@ -13,7 +15,6 @@ var _floor_shape: CollisionShape2D
 var _left_wall_shape: CollisionShape2D
 var _right_wall_shape: CollisionShape2D
 var _platform_bodies: Array[StaticBody2D] = []
-var _cat_bodies: Dictionary = {} # cat_id -> CharacterBody2D
 
 func _ready() -> void:
 	_build_world_bounds()
@@ -60,7 +61,6 @@ func _physics_process(_delta: float) -> void:
 	if WindowController.is_shutting_down or GameManager.save_data.is_empty():
 		return
 	_sync_one_way_platforms()
-	_sync_cat_bodies()
 
 func _sync_one_way_platforms() -> void:
 	var surfaces: Array[Dictionary] = GameManager.active_physics_surfaces
@@ -97,40 +97,8 @@ func _sync_one_way_platforms() -> void:
 		else:
 			cs.disabled = true
 
-func _sync_cat_bodies() -> void:
-	var active_ids: Array[String] = []
-	for cat in GameManager.save_data.get("cats", []):
-		var cid := str(cat["id"])
-		active_ids.append(cid)
-		var body: CharacterBody2D = _cat_bodies.get(cid)
-		if body == null:
-			body = CharacterBody2D.new()
-			body.name = "CatBody_%s" % cid
-			body.collision_layer = 4
-			body.collision_mask = 3
-			body.up_direction = Vector2.UP
-			body.floor_snap_length = 6.0
-			var cs := CollisionShape2D.new()
-			var cap := CapsuleShape2D.new()
-			cap.radius = 20.0
-			cap.height = 48.0
-			cs.shape = cap
-			cs.position = Vector2(0.0, -24.0)
-			body.add_child(cs)
-			add_child(body)
-			_cat_bodies[cid] = body
-
-		var target_world := Vector2(float(cat["x"]), floor_y - float(cat["y"]))
-		body.global_position = target_world
-		body.velocity = Vector2(float(cat.get("vx", 0.0)), -float(cat.get("vy", 0.0)))
-
-	for old_id in _cat_bodies.keys():
-		if not active_ids.has(old_id):
-			_cat_bodies[old_id].queue_free()
-			_cat_bodies.erase(old_id)
-
-func get_cat_body_count() -> int:
-	return _cat_bodies.size()
+func is_single_authority_view() -> bool:
+	return true
 
 func get_active_platform_count() -> int:
 	var cnt := 0

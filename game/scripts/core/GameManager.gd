@@ -32,6 +32,9 @@ var window_perch_edges: Array = []
 var active_physics_surfaces: Array[Dictionary] = []
 var sunspot_x: float = -1.0
 var motion_debug_enabled: bool = false
+var debug_paused: bool = false
+var sim_clock: SimulationClock = SimulationClock.new()
+var environment_ctrl: EnvironmentController = EnvironmentController.new()
 var _feather_bat_cd: float = 0.0
 var _brush_stroke_acc: Dictionary = {}
 var _interact_vfx_acc: Dictionary = {}
@@ -76,13 +79,13 @@ func initialize(area_size: Vector2, custom_save_path: String = "", seed_val: int
 		selected_cat_id = str(save_data["cats"][0]["id"])
 	_apply_settings_to_services()
 	ensure_daily_quests_fresh()
-	apply_gentle_offline_settlement(int(Time.get_unix_time_from_system()))
+	apply_gentle_offline_settlement(sim_clock.now_unix())
 	_schedule_next_event()
 	_initialized = true
 	state_changed.emit()
 
 func ensure_daily_quests_fresh() -> void:
-	var today := DailyQuests.today_key()
+	var today := sim_clock.date_key()
 	var dq: Dictionary = save_data.get("daily_quests", {})
 	if str(dq.get("date", "")) != today or (dq.get("quests", []) as Array).is_empty():
 		save_data["daily_quests"] = DailyQuests.generate_daily_set(today)
@@ -136,7 +139,7 @@ func _on_usable_area_changed(area: Rect2) -> void:
 		f["x"] = clampf(float(f["x"]), 60.0, world_width - 60.0)
 
 func _physics_process(delta: float) -> void:
-	if not _initialized or DisplayServer.get_name() == "headless":
+	if not _initialized or debug_paused or DisplayServer.get_name() == "headless":
 		return
 	var cursor := WindowController.get_local_mouse_position()
 	step(delta, cursor, Time.get_datetime_dict_from_system()["hour"])
@@ -220,16 +223,25 @@ func step(dt: float, cursor_local: Vector2 = Vector2.ZERO, hour_of_day: int = 14
 	var has_auto_clean := has_placed_flag("auto_clean")
 	var fountain_scale := 0.75 if has_placed_def("water_fountain") else 1.0
 
-	# Compute real moving platform velocity & rebuild authoritative physical collider table
+	# Compute real moving platform velocity & rebuild authoritative physical collider table via EnvironmentController
 	vacuum_vx = (vacuum_glide_offset - _prev_vacuum_offset) / maxf(0.001, cdt)
 	_prev_vacuum_offset = vacuum_glide_offset
-	active_physics_surfaces = CatPhysicsSolver.build_surfaces(
+	environment_ctrl.update_environment(
+		Vector2(world_width, world_height),
+		world_height - 1.0,
 		save_data["placed_furniture"],
 		window_perch_edges,
 		vacuum_glide_offset,
 		vacuum_vx,
-		world_width
+		sunspot_x,
+		"afternoon" if (hour_of_day >= 11 and hour_of_day < 18) else ("morning" if hour_of_day >= 6 and hour_of_day < 11 else "night")
 	)
+	active_physics_surfaces = environment_ctrl.get_surfaces()
+
+	# Snapshot pre-tick positions for smooth 60Hz -> 120Hz ProMotion physics interpolation!
+	for cat_snap in save_data["cats"]:
+		cat_snap["prev_x"] = float(cat_snap["x"])
+		cat_snap["prev_y"] = float(cat_snap["y"])
 
 	# Fixed-timestep physics sub-stepping (60 Hz) so all kinematics are deterministic & tunnel-free!
 	var sub_rem := cdt
@@ -253,6 +265,64 @@ func step(dt: float, cursor_local: Vector2 = Vector2.ZERO, hour_of_day: int = 14
 		_autosave_acc = 0.0
 		save_now()
 		_update_steam_rich_presence()
+
+## Continuous long-horizon simulation step for genuine 72-hour & 30-day virtual-clock benchmarks!
+## Advances sim_clock, needs decay, neglect accumulation, passive fish, events & AI continuously by dt_sec
+## without manually faking neglect_seconds or calling earn_fish() shortcuts.
+func step_simulated_seconds(dt_sec: float, cursor_local: Vector2 = Vector2.ZERO, hour_override: int = -1) -> void:
+	var dt_full := maxf(0.01, dt_sec)
+	var h := hour_override if hour_override >= 0 else sim_clock.current_hour()
+	sim_clock.advance(dt_full)
+	if dt_full <= 0.25:
+		step(dt_full, cursor_local, h)
+		return
+
+	# Run 1 real physics/AI tick (0.25s) + apply exact remaining continuous time delta (dt_full - 0.25) to needs/economy/events
+	step(0.25, cursor_local, h)
+	var rem := dt_full - 0.25
+	save_data["stats"]["play_seconds"] = float(save_data["stats"]["play_seconds"]) + rem
+
+	var home_mult := float(get_home_rating().get("passive_multiplier", 1.0))
+	var mult := (1.5 if pomo_running else 1.0) * (1.2 if has_placed_def("gaming_desk") else 1.0) * home_mult
+	_passive_fish_acc += rem * mult
+	if _passive_fish_acc >= 20.0:
+		var gain := int(_passive_fish_acc / 20.0)
+		_passive_fish_acc = fmod(_passive_fish_acc, 20.0)
+		earn_fish(gain)
+
+	var has_auto_feed := has_placed_flag("auto_feed")
+	var has_auto_clean := has_placed_flag("auto_clean")
+	var fountain_scale := 0.75 if has_placed_def("water_fountain") else 1.0
+	for cat in save_data["cats"]:
+		var needs: Dictionary = cat["needs"]
+		var st := str(cat["state"])
+		needs["hunger"] = maxf(0.0, float(needs["hunger"]) - rem * 0.0085 * fountain_scale)
+		if has_auto_feed and float(needs["hunger"]) < 42.0:
+			needs["hunger"] = minf(100.0, float(needs["hunger"]) + 38.0)
+		needs["hygiene"] = maxf(0.0, float(needs["hygiene"]) - rem * (0.0012 if has_auto_clean else 0.0032))
+		if st in ["sleep", "loaf", "cuddle_nap", "sun_sprawl"]:
+			needs["energy"] = minf(100.0, float(needs["energy"]) + rem * 0.032)
+		else:
+			needs["energy"] = maxf(0.0, float(needs["energy"]) - rem * 0.0065)
+		if float(needs["hunger"]) < 20.0 or float(needs["hygiene"]) < 20.0:
+			needs["mood"] = maxf(0.0, float(needs["mood"]) - rem * 0.014)
+		elif st in ["sleep", "play_box", "sun_sprawl", "belly_bask"]:
+			needs["mood"] = minf(100.0, float(needs["mood"]) + rem * 0.010)
+		if float(needs["hunger"]) < 12.0:
+			cat["neglect_seconds"] = float(cat.get("neglect_seconds", 0.0)) + rem
+		else:
+			cat["neglect_seconds"] = maxf(0.0, float(cat.get("neglect_seconds", 0.0)) - rem * 2.0)
+		if float(cat.get("neglect_seconds", 0.0)) >= 24.0 * 3600.0 and not bool(cat.get("is_away_exploring", false)):
+			cat["is_away_exploring"] = true
+			cat["state"] = "away_exploring"
+			save_data["postcards"].append({
+				"unix": sim_clock.now_unix(),
+				"cat_name": cat["name"],
+				"title": "%s 寄来了一张小区明信片 📮" % cat["name"],
+				"body": "铲屎官太忙啦，我去楼下便利店蹭了一口猫粮！随时放小鱼干我就回家~"
+			})
+		cat["state_timer"] = maxf(0.0, float(cat["state_timer"]) - rem)
+		CatBehaviorController.enforce_watchdog(cat)
 
 func _step_pomodoro(dt: float) -> void:
 	if not pomo_running:
@@ -552,7 +622,7 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 		var f_y_floor := maxf(0.0, world_height - feather_tip_local.y)
 		var dx := f_x - float(cat["x"])
 		if absf(dx) > 48.0:
-			CatPhysicsSolver.step_ground_locomotion(cat, f_x, 265.0, CatPhysicsSolver.RUN_ACCEL, dt, world_width, active_physics_surfaces[0])
+			CatPhysicsSolver.step_ground_locomotion(cat, f_x, float(CatConfig.MOVEMENT["chase_speed"]), CatPhysicsSolver.RUN_ACCEL, dt, world_width, active_physics_surfaces[0])
 			cat["state"] = "run"
 		elif f_y_floor < 155.0:
 			CatPhysicsSolver.step_ground_locomotion(cat, float(cat["x"]), 0.0, CatPhysicsSolver.WALK_ACCEL, dt, world_width, active_physics_surfaces[0])
@@ -591,9 +661,9 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 		if best_idx >= 0:
 			var tr: Dictionary = thrown_treats[best_idx]
 			var dx := float(tr["x"]) - float(cat["x"])
-			var foodie_mult := 1.32 if float(p["appetite"]) >= 15.0 else 1.0
+			var foodie_mult := 1.15 if float(p["appetite"]) >= 15.0 else 1.0
 			if absf(dx) > 22.0:
-				CatPhysicsSolver.step_ground_locomotion(cat, float(tr["x"]), 240.0 * foodie_mult, CatPhysicsSolver.RUN_ACCEL, dt, world_width, active_physics_surfaces[0])
+				CatPhysicsSolver.step_ground_locomotion(cat, float(tr["x"]), minf(float(CatConfig.MOVEMENT["max_sprint_speed"]), float(CatConfig.MOVEMENT["trot_speed"]) * foodie_mult), CatPhysicsSolver.RUN_ACCEL, dt, world_width, active_physics_surfaces[0])
 				cat["state"] = "run"
 			elif float(tr["y"]) <= 12.0:
 				CatPhysicsSolver.step_ground_locomotion(cat, float(cat["x"]), 0.0, CatPhysicsSolver.WALK_ACCEL, dt, world_width, active_physics_surfaces[0])
@@ -615,7 +685,7 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 		var b: Dictionary = bouncy_balls[0]
 		var dx_b := float(b["x"]) - float(cat["x"])
 		if absf(dx_b) > 36.0:
-			CatPhysicsSolver.step_ground_locomotion(cat, float(b["x"]), 285.0, CatPhysicsSolver.RUN_ACCEL, dt, world_width, active_physics_surfaces[0])
+			CatPhysicsSolver.step_ground_locomotion(cat, float(b["x"]), float(CatConfig.MOVEMENT["chase_speed"]), CatPhysicsSolver.RUN_ACCEL, dt, world_width, active_physics_surfaces[0])
 			cat["state"] = "run"
 		elif float(b["y"]) < 72.0:
 			CatPhysicsSolver.step_ground_locomotion(cat, float(cat["x"]), 0.0, CatPhysicsSolver.WALK_ACCEL, dt, world_width, active_physics_surfaces[0])
@@ -637,7 +707,7 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 	if laser_active and bool(save_data["settings"]["allow_free_roam"]):
 		var dx := laser_pos.x - float(cat["x"])
 		if absf(dx) > 14.0:
-			CatPhysicsSolver.step_ground_locomotion(cat, laser_pos.x, 290.0, CatPhysicsSolver.RUN_ACCEL, dt, world_width, active_physics_surfaces[0])
+			CatPhysicsSolver.step_ground_locomotion(cat, laser_pos.x, float(CatConfig.MOVEMENT["chase_speed"]), CatPhysicsSolver.RUN_ACCEL, dt, world_width, active_physics_surfaces[0])
 			cat["state"] = "run"
 		else:
 			CatPhysicsSolver.step_ground_locomotion(cat, float(cat["x"]), 0.0, CatPhysicsSolver.WALK_ACCEL, dt, world_width, active_physics_surfaces[0])
@@ -682,10 +752,10 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 	var move_speed := float(CatConfig.MOVEMENT["walk_speed"]) # Calm leisurely 58 px/s house-cat stroll!
 	var move_accel := CatPhysicsSolver.WALK_ACCEL
 	if st == "zoomies":
-		move_speed = 215.0
+		move_speed = float(CatConfig.MOVEMENT["max_sprint_speed"])
 		move_accel = CatPhysicsSolver.ZOOM_ACCEL
 	elif st == "run":
-		move_speed = 142.0
+		move_speed = float(CatConfig.MOVEMENT["trot_speed"])
 		move_accel = CatPhysicsSolver.RUN_ACCEL
 	elif st in ["head_pat", "belly_roll", "belly_bask", "bunny_kick", "face_wash", "knead", "chin_scratch", "yawn", "sneeze", "blep", "scratch_ear", "chase_tail"]:
 		move_speed = 0.0
@@ -745,40 +815,13 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 					cat["target_x"] = 90.0
 		_interact_vfx_acc[cid_str] = v_acc
 
-	# Transition via Utility AI
+	# Transition via standalone CatBehaviorController (P0-P5 arbitration, Markov chains, UtilityAI & watchdog!)
+	CatBehaviorController.enforce_watchdog(cat)
 	cat["state_timer"] = float(cat["state_timer"]) - dt
 	if float(cat["state_timer"]) <= 0.0:
 		cds[st] = 42.0
 		cat["cooldowns"] = cds
-		# If finishing an elevated perch (window, cat tree, or robot vacuum), hop off cleanly with gravity!
-		if st in ["perch_window", "perch_high", "ride_vacuum"] and float(cat["y"]) > 12.0:
-			cat["state"] = "falling"
-			cat["drop_through_platforms"] = true
-			cat["vy"] = 175.0
-			cat["vx"] = (115.0 if bool(cat["facing_right"]) else -115.0)
-			_set_bubble(cat, "纵身一跃~", 2.2)
-			return
-
-		# Ethological Behavioral Markov Chains (Stanton 2015 / Real Felis catus habits):
-		# 1) Waking from nap/sun-basking naturally triggers a big two-stage stretch or sleepy yawn!
-		if st in ["sleep", "sun_sprawl", "loaf"] and _rng.randf() < 0.60:
-			var wake_st := "stretch" if _rng.randf() < 0.72 else "yawn"
-			cat["state"] = wake_st
-			cat["state_timer"] = 4.2 if wake_st == "stretch" else 2.2
-			cat["target_x"] = float(cat["x"])
-			cat["target_y"] = 0.0
-			_set_bubble(cat, "睡醒伸个大懒腰~" if wake_st == "stretch" else "哈欠~", 2.8)
-			return
-		# 2) Finishing meal/water naturally triggers post-meal face & whisker washing!
-		if st in ["eat", "drink_water"] and _rng.randf() < 0.65:
-			cat["state"] = "face_wash"
-			cat["state_timer"] = 4.6
-			cat["target_x"] = float(cat["x"])
-			cat["target_y"] = 0.0
-			_set_bubble(cat, "吃饱擦擦胡须~", 2.8)
-			return
-
-		var dec := UtilityAI.decide_next_action(
+		var dec := CatBehaviorController.choose_next_behavior(
 			cat,
 			save_data["placed_furniture"],
 			world_width,
@@ -789,6 +832,13 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 			bool(save_data["settings"].get("allow_window_perching", true)),
 			sunspot_x
 		)
+		if str(dec.get("kind", "")) == "hop_off":
+			cat["state"] = "falling"
+			cat["drop_through_platforms"] = true
+			cat["vy"] = float(dec["vy"])
+			cat["vx"] = float(dec["vx"])
+			_set_bubble(cat, str(dec["bubble"]), 2.2)
+			return
 		cat["state"] = dec["state"]
 		cat["state_timer"] = dec["duration"]
 		cat["target_x"] = clampf(float(dec["target_x"]), 65.0, world_width - 65.0)
@@ -797,8 +847,8 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 			cat["climb_target_y"] = maxf(60.0, float(dec["target_y"]))
 			cat["climb_side_left"] = bool(dec.get("climb_side_left", true))
 			cat["perch_x"] = float(dec.get("perch_x", dec["target_x"]))
-		cat["active_furniture_id"] = dec["furniture_id"]
-		if not str(dec["bubble"]).is_empty():
+		cat["active_furniture_id"] = dec.get("furniture_id", "")
+		if not str(dec.get("bubble", "")).is_empty():
 			_set_bubble(cat, str(dec["bubble"]), 3.4)
 
 	cat["x"] = clampf(float(cat["x"]), 55.0, world_width - 55.0)
@@ -2132,7 +2182,7 @@ func _update_steam_rich_presence() -> void:
 	SteamAdapter.set_rich_presence("桌面上养了 %d 只猫 · 已捕获 %d 只老鼠" % [cats_count, mice])
 
 func save_now() -> void:
-	SaveManager.write_save(save_data, _custom_save_path)
+	SaveManager.write_save(save_data, _custom_save_path, sim_clock.now_unix())
 
 func reset_save() -> void:
 	save_data = SaveManager.make_starter_save(world_width)

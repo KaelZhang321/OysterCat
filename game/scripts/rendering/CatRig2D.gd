@@ -60,13 +60,22 @@ var _last_torso_pose: String = ""
 var _smoothed_ax: float = 0.0
 var _body_profile: Dictionary = {}
 var _last_bcs_key: String = ""
-# Modular Character Engine Subsystems (Spec Sections 3, 4, 7, 8 & 10 + v7.0 Feline Science)
+# Modular Character Engine Subsystems (Godot 4.8 Sprint 1: Native Skeleton2D + Fixed-Length IK + Appearance Resource)
+var appearance_config: CatAppearanceConfig = CatAppearanceConfig.new()
 var _gait_ctrl := CatGaitController.new()
+var _ik_ctrl := CatIKController.new()
+var _foot_placement := CatFootPlacement.new()
+var _tail_ctrl := CatTailController.new()
 var _transition_ctrl := CatTransitionController.new()
 var _limb_blender := CatLimbBlender.new()
 var _facial_layer := CatFacialLayer.new()
 var _affect_state: Dictionary = {}
+var _skeleton_rig: CatSkeletonRig
 var debug_motion_overlay: bool = false
+var debug_show_skeleton: bool = false
+var debug_show_trails: bool = false
+var debug_show_collision: bool = false
+var debug_show_behavior: bool = false
 var _debug_leg_chains: Array = [[], [], [], []]
 var _debug_leg_stance: Array[bool] = [true, true, true, true]
 var _tail_chase_state: Dictionary = {}
@@ -78,13 +87,8 @@ var _slow_blink_timer: float = 0.0
 var _slow_blink_cd: float = 3.5
 var _radar_ear_bias: float = 0.0
 var _purr_amp: float = 0.0
-# Legacy world-space buffers kept for transition smoothing
+# Live world-space foot X telemetry (synced from sibling IKTargets Marker2D)
 var _foot_wx: Array[float] = [0.0, 0.0, 0.0, 0.0]
-var _foot_sx: Array[float] = [0.0, 0.0, 0.0, 0.0]
-var _foot_tx: Array[float] = [0.0, 0.0, 0.0, 0.0]
-var _foot_t: Array[float] = [1.0, 1.0, 1.0, 1.0]
-var _foot_stepping: Array[bool] = [false, false, false, false]
-var _foot_initialized: bool = false
 var _rng := RandomNumberGenerator.new()
 
 var _shadow_node: Node2D
@@ -138,7 +142,13 @@ func _build_rig() -> void:
 	add_child(_shadow_node)
 
 	_body_pivot = Node2D.new()
+	_body_pivot.name = "Visuals"
 	add_child(_body_pivot)
+
+	# Native Godot 4.8 Skeleton2D + Bone2D hierarchy + Sibling IKTargets (Marker2D x4) + AnimationTree!
+	_skeleton_rig = CatSkeletonRig.new()
+	_skeleton_rig.name = "CharacterSkeleton"
+	_body_pivot.add_child(_skeleton_rig)
 
 	_back_acc_node = _DrawProxy.new(Callable(self, "_draw_back_accessories"))
 	_body_pivot.add_child(_back_acc_node)
@@ -283,6 +293,7 @@ func apply_skin(skin: Dictionary) -> void:
 		_head_deco_sprite.visible = false
 
 	_body_profile = SkinSpec.resolve_body_profile(skin_dict, float(cat_snapshot.get("body_condition", 5.0)), str(cat_snapshot.get("body_type_override", "auto")))
+	appearance_config = CatAppearanceConfig.from_body_profile(_body_profile, skin_dict)
 	_rebuild_head_mesh()
 	_rebuild_torso_mesh(_torso_pose_for(visual_pose))
 	for dn in [_shadow_node, _back_acc_node, _tail_art_node, _far_limbs_node, _torso_art_node, _near_limbs_node, _head_art_node, _face_node, _prop_fg_node, _desk_node, _overlay_node]:
@@ -612,6 +623,7 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	if bcs_key != _last_bcs_key or _body_profile.is_empty():
 		_last_bcs_key = bcs_key
 		_body_profile = SkinSpec.resolve_body_profile(skin_dict, bcs_val, btype_ovr)
+		appearance_config = CatAppearanceConfig.from_body_profile(_body_profile, skin_dict)
 		_rebuild_torso_mesh(new_tp)
 	elif new_tp != _last_torso_pose:
 		_rebuild_torso_mesh(new_tp)
@@ -643,9 +655,9 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	var phys_ax := float(cat.get("ax", 0.0))
 	var is_airborne := (not bool(cat.get("is_grounded", true))) and (not visual_pose in ["picked_up", "climb_wall", "climb_tree"])
 
-	# Track authoritative fixed-step physics position directly (ZERO floor/wall penetration lag!)
-	var target_pos := Vector2(float(cat["x"]), floor_y - float(cat["y"]))
-	position = target_pos
+	# Smooth 60Hz -> 120Hz ProMotion physics-interpolated rendering position (ZERO high-refresh judder!)
+	var interp_alpha := 1.0 if (DisplayServer.get_name() == "headless" or (GameManager != null and GameManager.debug_paused)) else clampf(Engine.get_physics_interpolation_fraction(), 0.0, 1.0)
+	position = compute_interpolated_pos(cat, floor_y, interp_alpha)
 	_velocity = Vector2(phys_vx, -phys_vy)
 	_pos_prev = position
 
@@ -683,6 +695,9 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		elif not _turn_switched:
 			_turn_switched = true
 			_visual_facing_sign = 1.0 if desired_right else -1.0
+			_foot_placement.reset()
+			if _skeleton_rig != null:
+				CatIKController.sync_skeleton_two_bone_ik_flip(_skeleton_rig.skeleton, _visual_facing_sign < 0.0)
 			trigger_squash_impulse(Vector2(1.05, -0.85))
 			# Stage 3 inertia: spring tail lags & sweeps gracefully behind new rump!
 			for ti in range(1, _tail_vels.size()):
@@ -712,7 +727,7 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	_stride_dist = _gait_ctrl.stride_dist
 	_walk_blend = _gait_ctrl.walk_blend
 	_gait_mode = _gait_ctrl.gait_mode
-	_update_ik_feet(dt, phys_vx, is_airborne, is_gallop, is_walking)
+	_sync_live_ik_and_skeleton(is_walking, is_airborne, phys_vx)
 
 	# Single-Source 2D Affective State Engine (Valence x Arousal -> conflict-free Ears, Tail, Pupils & Piloerection!)
 	_affect_state = CatAffectSystem.evaluate(cat, visual_pose)
@@ -950,14 +965,14 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 				target_h_pos = Vector2(18.0, -48.0)
 				target_h_rot = -0.24
 		"walk", "celebrate_catch":
-			# Liquid feline spine micro-undulation + Predator Head Gyro-Stabilization perched on sculpted neck!
-			var w_ang := fposmod(_stride_dist / maxf(24.0, 32.0 * tlen), 1.0) * TAU
+			# Unified single gait phase shared by all 4 legs AND body spine/head motion (Audit A-02 fix!)
+			var w_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
 			target_t_scale = Vector2(1.0 + cos(w_ang) * 0.015 * _walk_blend, 1.0 - cos(w_ang) * 0.011 * _walk_blend)
 			target_t_rot = sin(w_ang) * 0.024 * _walk_blend
 			target_h_pos = Vector2(30.5 * tlen, -55.5 - leg_lift - (nlen - 1.0) * 6.5 + absf(sin(w_ang)) * 0.35 * _walk_blend)
 			target_h_rot = -0.05 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.78)
 		"run", "zoomies", "chase_mouse":
-			var r_ang := fposmod(_stride_dist / maxf(32.0, 48.0 * tlen), 1.0) * TAU
+			var r_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
 			var stretch_f := sin(r_ang) * _walk_blend
 			target_t_scale = Vector2(1.0 + stretch_f * 0.072, 1.0 - stretch_f * 0.052)
 			target_t_rot = cos(r_ang) * 0.068 * _walk_blend
@@ -1038,191 +1053,95 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 	_head_pivot.rotation = _head_rot
 
 func _update_spring_tail(dt: float) -> void:
-	var sil: Dictionary = skin_dict.get("silhouette", {})
-	var fluff := clampf(float(sil.get("tail_fluffiness", 1.0)), 0.6, 1.5)
-	var t_thick := clampf(float(sil.get("tail_thickness", 1.0)), 0.75, 1.35)
-	var t_len := clampf(float(sil.get("tail_length", 1.0)), 0.82, 1.35)
-	var tail_mode := str(_affect_state.get("tail_mode", "neutral"))
-	var pilo := float(_affect_state.get("piloerection", 0.0))
-	var scared := (visual_pose == "scared_hide") or (tail_mode == "bottlebrush")
-	var base_w := (7.2 + pilo * 5.6) * fluff * t_thick
-	var is_cyber_t := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
+	var res := _tail_ctrl.step(
+		dt, _time, visual_pose, _torso_pose_for(visual_pose),
+		skin_dict, _body_profile, _affect_state, _velocity.x, _facing_scale, _tail_chase_state
+	)
+	var base_w := float(res["width"])
+	var is_cyber_t := bool(res["is_cyber"])
 	_tail_fill.width = base_w
 	_tail_outline.width = base_w + (1.2 if is_cyber_t else 1.8)
-
-	var tp := _torso_pose_for(visual_pose)
-	var anchor := Vector2(-21.0, -15.0)
-	var tlen_t: float = float(_body_profile.get("torso_len", 1.0))
-	var llen_t: float = float(_body_profile.get("leg_len", 1.0))
-	match tp:
-		"walk": anchor = Vector2(-33.0 * tlen_t, -43.5 - (llen_t - 1.0) * 14.0)
-		"sun_sprawl": anchor = Vector2(-31.0, -10.0)
-		"chase_tail_c": anchor = Vector2(-24.0, -28.0)
-		"climb_vertical": anchor = Vector2(-11.0, -14.0)
-		"belly_up": anchor = Vector2(-29.0, -10.0)
-		"eat_lean": anchor = Vector2(-26.0, -34.0)
-		"litter_crouch": anchor = Vector2(-22.0, -26.0)
-		"upright_scratch": anchor = Vector2(-18.0, -18.0)
-		"stretch": anchor = Vector2(-24.0, -45.0)
-		"stalk": anchor = Vector2(-27.0, -29.0)
-		"scared": anchor = Vector2(-24.0, -36.0)
-		"picked_up": anchor = Vector2(-6.0, -4.0)
-		"sleep", "loaf": anchor = Vector2(-24.0, -11.0)
-
-	_tail_pts[0] = anchor
-	var is_hunting := (tail_mode == "hunting_low") or (visual_pose in ["stalk_mouse", "pounce_prep"])
-	var is_lashing := (tail_mode == "lashing")
-	var is_tucked := (tail_mode == "tucked")
-	# Calm, natural feline tail cadence (eliminates frantic cartoon whipping!)
-	var wag_freq := 7.2 if scared else (5.8 if is_lashing else (4.2 if visual_pose == "chase_tail" else (5.0 if is_hunting else 1.55)))
-	var wag_amp := 7.5 if scared else (7.8 if is_lashing else (9.0 if visual_pose == "chase_tail" else (2.4 if visual_pose == "sun_sprawl" else 3.4)))
-	var inertia_x := clampf(-_velocity.x * 0.032 * signf(_facing_scale), -10.0, 10.0)
-
-	# Build ideal target chain FIRST, constrain with FABRIK, then smoothly ease -> ZERO spring-vs-constraint jitter!
-	var target_chain := PackedVector2Array()
-	target_chain.resize(7)
-	target_chain[0] = anchor
-	for i in range(1, 7):
-		var frac := float(i) / 6.0
-		var seg := Vector2(-5.2, -4.8)
-		if visual_pose in ["perch_window", "perch_high"]:
-			seg = Vector2(-2.0 + sin(_time * 1.9 - frac * 2.0) * 3.0, 7.2)
-		elif tp == "climb_vertical":
-			seg = Vector2(-2.2 + sin(_time * 3.2 - frac * 2.0) * 3.0, 6.8)
-		elif tp == "sun_sprawl":
-			seg = Vector2(-5.8, -0.8 + sin(_time * 1.3 - frac * 2.2) * 1.8 * frac)
-		elif tp == "chase_tail_c":
-			var loop_a := _time * 3.4 - frac * 1.3
-			seg = Vector2(cos(loop_a) * 4.0 + 1.4, -5.2 + sin(loop_a) * 3.2)
-		elif tp == "belly_up":
-			seg = Vector2(-5.5, -2.0 + sin(_time * (5.6 if is_lashing else 2.0) - frac * 1.8) * (4.0 if is_lashing else 2.2))
-		elif is_tucked:
-			seg = Vector2(-2.5 + frac * 4.5, 4.6 - frac * 2.2)
-		elif is_lashing:
-			seg = Vector2(-5.8, -2.2 + sin(_time * 6.0 - frac * 1.7) * 4.4 * frac)
-		elif tp == "sit" or tp == "upright_scratch":
-			seg = Vector2(-5.5 * (1.0 - frac * 0.55), -5.0 + frac * 1.0)
-		elif tp == "sleep":
-			seg = Vector2(7.0 * (1.0 - frac * 0.45), 1.2 - frac * 3.5)
-		elif tp == "loaf":
-			seg = Vector2(5.2, 0.8)
-		elif tp == "picked_up":
-			seg = Vector2(sin(_time * 3.8 + frac * 2.0) * 3.0, 6.2)
-		elif is_hunting:
-			var tip_flick := sin(_time * 7.8) * 4.2 if i >= 5 else 0.0
-			seg = Vector2(-6.5, -0.5 + tip_flick * 0.4)
-		elif tp == "walk" and tail_mode == "question_mark":
-			var q_x := (-2.2 if frac < 0.65 else 3.8)
-			var q_y := (-6.6 if frac < 0.72 else -2.2)
-			seg = Vector2(q_x, q_y)
-		elif tp in ["walk", "eat_lean", "litter_crouch"]:
-			var arch := -4.6 + sin(frac * PI * 1.15) * 4.2
-			var lift := -2.4 - sin(frac * PI * 0.78) * 5.8
-			seg = Vector2(arch, lift)
-		elif tp == "stretch":
-			seg = Vector2(-2.6, -7.8)
-		elif scared:
-			seg = Vector2(-2.2, -8.6)
-
-		var wag_mult := (0.05 if (is_hunting and i < 5) else 0.22)
-		target_chain[i] = target_chain[i - 1] + seg * t_len + Vector2(
-			inertia_x * frac * 0.25 + sin(_time * wag_freq - frac * 2.1) * wag_amp * frac * wag_mult,
-			cos(_time * wag_freq * 0.7 - frac * 1.7) * 1.4 * frac
-		)
-
-	var max_bend: float = float(CatConfig.ANIMATION["tail_max_bend_rad"])
-	var seg_len := 6.8 * t_len
-	target_chain = CatGaitController.constrain_tail_chain_fabrik(target_chain, anchor, seg_len, max_bend)
-	var smooth_k := 1.0 - exp(-dt * 8.5)
-	_tail_pts[0] = anchor
-	for i in range(1, 7):
-		_tail_pts[i] = _tail_pts[i].lerp(target_chain[i], smooth_k)
-		_tail_vels[i] = Vector2.ZERO
-	_tail_pts = CatGaitController.constrain_tail_chain_fabrik(_tail_pts, anchor, seg_len, max_bend)
+	_tail_pts = res["points"]
 	_tail_fill.points = _tail_pts
 	_tail_outline.points = _tail_pts
 
-# --- v6.0 Somatotype-Aware Zero-Merge All-Speed 4-Leg Gait & 3-Segment Digitigrade IK ---
-# Wide 3/4 depth offset (-8.5, -3.5) + strict 180-deg left/right opposition across Walk, Trot & Run
-# guarantees ALL 4 LEGS remain unmistakably visible in every single running & walking frame!
-const _IK_HOME_X: Array[float] = [-29.0, 12.0, -20.5, 20.5] # Reference balanced wheelbase (41px both sides)
-const _IK_GROUND_Y: Array[float] = [-6.5, -6.5, -1.5, -1.5]
-const _IK_HIP_POS: Array[Vector2] = [Vector2(-29.0, -34.0), Vector2(12.0, -34.0), Vector2(-20.5, -31.0), Vector2(20.5, -31.0)]
-
+# --- Sprint 1 Fixed-Bone-Length IK & Native Skeleton2D Delegation (ZERO dead/duplicated IK code!) ---
 func _hip_pos_for(idx: int) -> Vector2:
-	var tlen: float = float(_body_profile.get("torso_len", 1.0))
-	var llen: float = float(_body_profile.get("leg_len", 1.0))
-	var wb := 20.5 * tlen
-	var lift := (llen - 1.0) * 14.0
-	match idx:
-		0: return Vector2(-wb - 8.5, -34.5 - lift) # Far Hind (LH)
-		1: return Vector2(wb - 8.5, -34.5 - lift)  # Far Front (LF)
-		2: return Vector2(-wb, -31.0 - lift)       # Near Hind (RH)
-		_: return Vector2(wb, -31.0 - lift)        # Near Front (RF)
-
-func _home_x_for(idx: int) -> float:
-	return _hip_pos_for(idx).x
+	return CatGaitController.hip_pos_for(idx, _body_profile)
 
 static func _solve_two_bone_ik(hip: Vector2, foot: Vector2, len1: float, len2: float, bend_dir: float) -> Vector2:
-	var to_foot := foot - hip
-	var dist := clampf(to_foot.length(), absf(len1 - len2) + 0.5, len1 + len2 - 0.15)
-	var base_ang := to_foot.angle()
-	var cos_a := clampf((len1 * len1 + dist * dist - len2 * len2) / maxf(0.001, 2.0 * len1 * dist), -1.0, 1.0)
-	var a := acos(cos_a)
-	var ang := base_ang + a * bend_dir
-	return hip + Vector2(cos(ang), sin(ang)) * len1
+	return CatGaitController.solve_two_bone_ik(hip, foot, len1, len2, bend_dir)
 
-## True 3-Segment Digitigrade Feline Hindlimb: Hip -> Stifle (gentle forward haunch) -> Hock (sleek backward ankle) -> Paw!
 static func _solve_hind_3seg(hip: Vector2, foot: Vector2, is_far: bool) -> Array[Vector2]:
-	var dx := foot.x - hip.x
-	var ground_y := -6.5 if is_far else -1.5
-	var lift := maxf(0.0, ground_y - foot.y)
-	var stifle := hip + Vector2(
-		2.8 + clampf(dx * 0.16, -2.2, 2.4),
-		8.8 - clampf(lift * 0.18, 0.0, 2.2)
-	)
-	var dist := maxf(8.0, (foot - stifle).length())
-	var slack := 1.032 + clampf(lift * 0.008, 0.0, 0.055)
-	var l_tibia := dist * 0.52 * slack
-	var l_meta := dist * 0.48 * slack
-	var hock := _solve_two_bone_ik(stifle, foot, l_tibia, l_meta, 1.0)
-	return [hip, stifle, hock, foot]
+	return CatGaitController.solve_hind_3seg(hip, foot, is_far)
 
-## True 3-Segment Digitigrade Feline Forelimb: Shoulder -> Elbow (sleek subtle BACKWARD bend!) -> Wrist -> Paw!
 static func _solve_front_3seg(shoulder: Vector2, foot: Vector2, swing_u: float, is_far: bool) -> Array[Vector2]:
-	var curl := sin(clampf(swing_u / 0.78, 0.0, 1.0) * PI) if swing_u >= 0.0 else 0.0
-	var wrist := foot + Vector2(-0.8 + curl * 2.2, -4.4 - curl * 1.4)
-	var paw := wrist + Vector2(0.8 - curl * 2.6, 4.4 + curl * 0.4)
-	var dist := maxf(8.0, (wrist - shoulder).length())
-	var slack := 1.014 + curl * 0.068
-	var l_humerus := dist * 0.48 * slack
-	var l_radius := dist * 0.52 * slack
-	var elbow := _solve_two_bone_ik(shoulder, wrist, l_humerus, l_radius, 1.0)
-	return [shoulder, elbow, wrist, paw]
+	return CatGaitController.solve_front_3seg(shoulder, foot, swing_u, is_far)
 
-## Distance-Coupled All-Speed 4-Leg Gait Evaluator (STRICT 180-deg anti-merge across Walk, Trot & Run!):
-## Walk   = 4-Beat Lateral Sequence (LH 0.00 -> LF 0.25 -> RH 0.50 -> RF 0.75, duty 0.70)
-## Trot   = Wide Diagonal Trot      (LH 0.00, RF 0.12 vs RH 0.50, LF 0.62, duty 0.56)
-## Gallop = Wide Scissor 4-Leg Run  (LH 0.00, RF 0.18 vs RH 0.50, LF 0.68, duty 0.48 -> NEVER merges into 2 legs!)
 func _eval_hildebrand_foot(idx: int) -> Dictionary:
 	_gait_ctrl.stride_dist = _stride_dist
 	_gait_ctrl.walk_blend = _walk_blend
 	_gait_ctrl.gait_mode = _gait_mode
 	return _gait_ctrl.eval_foot(idx, _body_profile)
 
-func _update_ik_feet(_dt: float, _phys_vx: float, is_airborne: bool, _is_gallop: bool, is_walking: bool) -> void:
-	if is_airborne or not is_walking:
-		_foot_initialized = false
-		return
-	_foot_initialized = true
-	for i in range(4):
-		var ev := _eval_hildebrand_foot(i)
-		var local_p: Vector2 = ev["pos"]
-		_foot_wx[i] = position.x + local_p.x * _visual_facing_sign * lifecycle_scale
-		_foot_stepping[i] = float(ev["swing_u"]) >= 0.0
+## Physics-to-Render Position Interpolation Helper (Spec Sprint 2: 60Hz physics -> smooth 120Hz render!)
+static func compute_interpolated_pos(cat: Dictionary, floor_y: float, alpha: float) -> Vector2:
+	var cur_x := float(cat["x"])
+	var cur_y := float(cat["y"])
+	if not cat.has("prev_x") or not cat.has("prev_y"):
+		return Vector2(cur_x, floor_y - cur_y)
+	var px := float(cat["prev_x"])
+	var py := float(cat["prev_y"])
+	if absf(cur_x - px) > 80.0 or absf(cur_y - py) > 80.0:
+		return Vector2(cur_x, floor_y - cur_y)
+	var a := clampf(alpha, 0.0, 1.0)
+	return Vector2(lerpf(px, cur_x, a), floor_y - lerpf(py, cur_y, a))
 
-func _ik_foot_local(idx: int, _is_gallop: bool) -> Vector2:
-	return _eval_hildebrand_foot(idx)["pos"]
+## Single Authoritative World-Locked FootPlacement + Fixed-Length IK + Skeleton2D Sync!
+func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: float = 0.0) -> void:
+	if is_walking and not is_airborne:
+		_foot_placement.begin_frame()
+		for i in range(4):
+			var raw_ev := _eval_hildebrand_foot(i)
+			var hip := _hip_pos_for(i)
+			var ev := _foot_placement.evaluate_locked_foot(
+				i, raw_ev, hip, position.x, _visual_facing_sign, lifecycle_scale, phys_vx, _walk_blend, 22.0
+			)
+			var local_p: Vector2 = ev["pos"]
+			_foot_wx[i] = float(ev["world_x"])
+			_debug_leg_stance[i] = bool(ev["is_stance"])
+			var raw_chain: Array[Vector2]
+			if i == 0 or i == 2:
+				raw_chain = CatGaitController.solve_hind_3seg_bio(hip, local_p, float(ev["stance_s"]), float(ev["swing_u"]), i < 2, appearance_config)
+			else:
+				raw_chain = CatGaitController.solve_front_3seg_bio(hip, local_p, float(ev["stance_s"]), float(ev["swing_u"]), i < 2, appearance_config)
+			_debug_leg_chains[i] = _limb_blender.blend_chain(i, raw_chain)
+	else:
+		_foot_placement.reset()
+
+	if _skeleton_rig != null:
+		var tlen: float = float(_body_profile.get("torso_len", 1.0))
+		var llen: float = float(_body_profile.get("leg_len", 1.0))
+		var lift := (llen - 1.0) * 14.0
+		var pelvis_p := Vector2(-20.5 * tlen, -31.0 - lift)
+		var chest_p := Vector2(20.5 * tlen, -31.0 - lift)
+		var ear_l_rad := deg_to_rad(_facial_layer.ear_angle_l - _ear_mood * 28.0)
+		var ear_r_rad := deg_to_rad(_facial_layer.ear_angle_r - _ear_mood * 28.0)
+		var record_tr := debug_show_trails or debug_motion_overlay or (GameManager != null and GameManager.motion_debug_enabled)
+		_skeleton_rig.sync_pose(
+			appearance_config,
+			pelvis_p,
+			chest_p,
+			_torso_poly.rotation,
+			_head_pivot.position,
+			_head_pivot.rotation,
+			ear_l_rad,
+			ear_r_rad,
+			_debug_leg_chains,
+			_debug_leg_stance,
+			_tail_pts,
+			record_tr
+		)
 
 func _draw_digitigrade_leg(
 	canvas: Node2D,
@@ -1396,18 +1315,12 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 				_draw_feline_leg(canvas, fh0, fh0 + Vector2(-2, 16), fh0 + Vector2(0, 32), 6.2, 3.8, base, sock, out, true, false)
 				_draw_feline_leg(canvas, ff1, ff1 + Vector2(2, 16), ff1 + Vector2(4, 32), 5.6, 3.7, base, sock, out, true, false)
 			else:
-				# v7.0 Biomechanical F/E1/E2/E3 3-Segment Far Limbs + Smooth IK/FK Pose Blending!
+				# Sprint 1 Fixed-Bone-Length 3-Segment Far Limbs (pre-solved once in _sync_live_ik_and_skeleton!)
 				var ev_lh := _eval_hildebrand_foot(0)
 				var ev_lf := _eval_hildebrand_foot(1)
-				var raw_lh := CatGaitController.solve_hind_3seg_bio(_hip_pos_for(0), ev_lh["pos"], float(ev_lh["stance_s"]), float(ev_lh["swing_u"]), true)
+				var pts_lh: Array[Vector2] = _debug_leg_chains[0] if (_debug_leg_chains[0] as Array).size() == 4 else CatGaitController.solve_hind_3seg_bio(_hip_pos_for(0), ev_lh["pos"], float(ev_lh["stance_s"]), float(ev_lh["swing_u"]), true, appearance_config)
+				var pts_lf: Array[Vector2] = _debug_leg_chains[1] if (_debug_leg_chains[1] as Array).size() == 4 else CatGaitController.solve_front_3seg_bio(_hip_pos_for(1), ev_lf["pos"], float(ev_lf["stance_s"]), float(ev_lf["swing_u"]), true, appearance_config)
 				var su_lf: float = float(ev_lf["swing_u"])
-				var raw_lf := CatGaitController.solve_front_3seg_bio(_hip_pos_for(1), ev_lf["pos"], float(ev_lf["stance_s"]), su_lf, true)
-				var pts_lh := _limb_blender.blend_chain(0, raw_lh)
-				var pts_lf := _limb_blender.blend_chain(1, raw_lf)
-				_debug_leg_chains[0] = pts_lh
-				_debug_leg_chains[1] = pts_lf
-				_debug_leg_stance[0] = bool(ev_lh["is_stance"])
-				_debug_leg_stance[1] = bool(ev_lf["is_stance"])
 				var curl_lf := sin(clampf(su_lf / 0.78, 0.0, 1.0) * PI) if su_lf >= 0.0 else float(ev_lf.get("toe_off_roll", 0.0)) * 0.35
 				var roll_lh := float(ev_lh.get("toe_off_roll", 0.0)) * 0.45
 				_draw_digitigrade_leg(canvas, pts_lh, [6.4, 5.0, 3.5, 3.1], base, sock, out, roll_lh, false)
@@ -1480,18 +1393,12 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 				_draw_feline_leg(canvas, nh2, nh2 + Vector2(-1, 16), nh2 + Vector2(1, 33), 6.6, 4.0, base, belly, out, true, true)
 				_draw_feline_leg(canvas, nf3, nf3 + Vector2(2, 16), nf3 + Vector2(4, 33), 6.0, 3.9, base, belly, out, true, true)
 			else:
-				# v7.0 Biomechanical F/E1/E2/E3 3-Segment Near Limbs + Smooth IK/FK Pose Blending!
+				# Sprint 1 Fixed-Bone-Length 3-Segment Near Limbs (pre-solved once in _sync_live_ik_and_skeleton!)
 				var ev_rh := _eval_hildebrand_foot(2)
 				var ev_rf := _eval_hildebrand_foot(3)
-				var raw_rh := CatGaitController.solve_hind_3seg_bio(_hip_pos_for(2), ev_rh["pos"], float(ev_rh["stance_s"]), float(ev_rh["swing_u"]), false)
+				var pts_rh: Array[Vector2] = _debug_leg_chains[2] if (_debug_leg_chains[2] as Array).size() == 4 else CatGaitController.solve_hind_3seg_bio(_hip_pos_for(2), ev_rh["pos"], float(ev_rh["stance_s"]), float(ev_rh["swing_u"]), false, appearance_config)
+				var pts_rf: Array[Vector2] = _debug_leg_chains[3] if (_debug_leg_chains[3] as Array).size() == 4 else CatGaitController.solve_front_3seg_bio(_hip_pos_for(3), ev_rf["pos"], float(ev_rf["stance_s"]), float(ev_rf["swing_u"]), false, appearance_config)
 				var su_rf: float = float(ev_rf["swing_u"])
-				var raw_rf := CatGaitController.solve_front_3seg_bio(_hip_pos_for(3), ev_rf["pos"], float(ev_rf["stance_s"]), su_rf, false)
-				var pts_rh := _limb_blender.blend_chain(2, raw_rh)
-				var pts_rf := _limb_blender.blend_chain(3, raw_rf)
-				_debug_leg_chains[2] = pts_rh
-				_debug_leg_chains[3] = pts_rf
-				_debug_leg_stance[2] = bool(ev_rh["is_stance"])
-				_debug_leg_stance[3] = bool(ev_rf["is_stance"])
 				var curl_rf := sin(clampf(su_rf / 0.78, 0.0, 1.0) * PI) if su_rf >= 0.0 else float(ev_rf.get("toe_off_roll", 0.0)) * 0.35
 				var roll_rh := float(ev_rh.get("toe_off_roll", 0.0)) * 0.45
 				_draw_digitigrade_leg(canvas, pts_rh, [6.8, 5.4, 3.7, 3.3], base, belly, out, roll_rh, true)
@@ -2284,28 +2191,57 @@ func _draw_screen_overlay(canvas: Node2D) -> void:
 		_draw_mini_bar(canvas, card.position + Vector2(10, 47), 152, float(needs["energy"]), Color(0.29, 0.87, 0.50, a), "精")
 		canvas.draw_string(font, card.position + Vector2(10, 60), "BCS %.1f" % bcs_v, HORIZONTAL_ALIGNMENT_LEFT, 152, 9, Color(0.58, 0.82, 0.96, a))
 
-	var show_dbg := debug_motion_overlay or (GameManager != null and GameManager.motion_debug_enabled)
-	if show_dbg:
-		_draw_motion_debug(canvas)
+	var show_all := debug_motion_overlay or (GameManager != null and GameManager.motion_debug_enabled)
+	if show_all or debug_show_skeleton or debug_show_trails or debug_show_collision or debug_show_behavior:
+		_draw_motion_debug(canvas, show_all)
 
-## Spec Section 10.1 Motion & Bone Debug Mode:
-## Draws live 4-leg IK bone chains, Stance(green)/Swing(cyan) foot targets, COM crosshair, tail chase vector & telemetry!
-func _draw_motion_debug(canvas: Node2D) -> void:
+## Godot 4.8 Spec Section 13 Motion & Bone Debug Mode (F2 Skeleton / F3 Paw Trails / F4 Collision+COM / F5 Behavior+Layers):
+func _draw_motion_debug(canvas: Node2D, show_all: bool = true) -> void:
 	var font := ThemeDB.fallback_font
 	var leg_cols := [Color("#FBBF24"), Color("#38BDF8"), Color("#4ADE80"), Color("#FB7185")] # LH, LF, RH, RF
 	var leg_tags := ["LH", "LF", "RH", "RF"]
 	var xf := func(p: Vector2) -> Vector2:
 		return _body_pivot.position + Vector2(p.x * _body_pivot.scale.x, p.y * _body_pivot.scale.y).rotated(_body_pivot.rotation)
 
-	# 1. Ground reference line + Center of Mass (COM) crosshair
-	canvas.draw_line(Vector2(-75, 0), Vector2(75, 0), Color(0.22, 0.92, 0.45, 0.55), 1.4, true)
-	var com: Vector2 = xf.call(Vector2(0.0, -34.0))
-	canvas.draw_circle(com, 4.0, Color("#FDE047"))
-	canvas.draw_line(com + Vector2(-8, 0), com + Vector2(8, 0), Color("#FDE047"), 1.3)
-	canvas.draw_line(com + Vector2(0, -8), com + Vector2(0, 8), Color("#FDE047"), 1.3)
+	var draw_skel := show_all or debug_show_skeleton
+	var draw_trails := show_all or debug_show_trails
+	var draw_coll := show_all or debug_show_collision
+	var draw_beh := show_all or debug_show_behavior
 
-	# 2. Live 4-leg 3-Segment IK bone chains & foot contact state dots
-	if _torso_pose_for(visual_pose) == "walk":
+	# F4: Ground reference line, collision box & Center of Mass (COM) crosshair
+	if draw_coll:
+		canvas.draw_line(Vector2(-75, 0), Vector2(75, 0), Color(0.22, 0.92, 0.45, 0.60), 1.5, true)
+		var hr := get_hit_rect()
+		canvas.draw_rect(Rect2(hr.position - position, hr.size), Color(0.98, 0.45, 0.25, 0.45), false, 1.2)
+		var com: Vector2 = xf.call(Vector2(0.0, -34.0))
+		canvas.draw_circle(com, 4.0, Color("#FDE047"))
+		canvas.draw_line(com + Vector2(-8, 0), com + Vector2(8, 0), Color("#FDE047"), 1.3)
+		canvas.draw_line(com + Vector2(0, -8), com + Vector2(0, 8), Color("#FDE047"), 1.3)
+
+	# F3: 4-Paw Historical Motion Trail Curves
+	if draw_trails and _skeleton_rig != null:
+		for i in range(4):
+			var tr: Array = _skeleton_rig.last_paw_trails[i]
+			if tr.size() >= 2:
+				var tc: Color = leg_cols[i]
+				for k in range(1, tr.size()):
+					var a_tr: Vector2 = xf.call(tr[k - 1])
+					var b_tr: Vector2 = xf.call(tr[k])
+					var alpha := (float(k) / float(tr.size())) * 0.78
+					canvas.draw_line(a_tr, b_tr, Color(tc.r, tc.g, tc.b, alpha), 1.6, true)
+
+	# F2: Native Skeleton2D Spine, 4-Leg Fixed-Length Bone2D Chains, Sibling IKTargets & 6-Seg Tail
+	if draw_skel:
+		if _skeleton_rig != null:
+			var sp_pts := _skeleton_rig.get_spine_segments_local()
+			for si in range(sp_pts.size() - 1):
+				var sa: Vector2 = xf.call(sp_pts[si])
+				var sb: Vector2 = xf.call(sp_pts[si + 1])
+				canvas.draw_line(sa, sb, Color("#F8FAFC", 0.85), 2.2, true)
+				canvas.draw_circle(sa, 3.0, Color("#38BDF8"))
+			if not sp_pts.is_empty():
+				canvas.draw_circle(xf.call(sp_pts[sp_pts.size() - 1]), 3.2, Color("#F472B6"))
+
 		for i in range(4):
 			var chain: Array = _debug_leg_chains[i]
 			if chain.size() == 4:
@@ -2321,42 +2257,51 @@ func _draw_motion_debug(canvas: Node2D) -> void:
 					canvas.draw_circle(foot_s, 4.2, Color("#22C55E")) # Solid green = Stance grounded!
 				else:
 					canvas.draw_arc(foot_s, 4.8, 0.0, TAU, 12, Color("#22D3EE"), 2.0, true) # Cyan ring = Swing lifted!
+				# Sibling IKTargets Marker2D diamond crosshair
+				if _skeleton_rig != null and i < _skeleton_rig.leg_targets.size():
+					var mk: Vector2 = xf.call(_skeleton_rig.leg_targets[i].position)
+					canvas.draw_line(mk + Vector2(-4, 0), mk + Vector2(4, 0), Color.WHITE, 1.1)
+					canvas.draw_line(mk + Vector2(0, -4), mk + Vector2(0, 4), Color.WHITE, 1.1)
 				canvas.draw_string(font, foot_s + Vector2(-6, 13), leg_tags[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, c)
 
-	# 3. FABRIK Tail Vertebrae Nodes + Target-Driven Tail Chase Vector
-	if _tail_fill.visible and _tail_pts.size() >= 2:
-		for ti in range(_tail_pts.size()):
-			var tp_w: Vector2 = xf.call(_tail_pts[ti])
-			canvas.draw_circle(tp_w, 2.1, Color("#E879F9", 0.85))
-	if visual_pose == "chase_tail" and not _tail_chase_state.is_empty():
-		var hp_w: Vector2 = xf.call(_head_pivot.position)
-		var tt_w: Vector2 = xf.call(_tail_chase_state["tail_target"])
-		var pt_w: Vector2 = xf.call(_tail_chase_state["paw_target"])
-		canvas.draw_line(hp_w, tt_w, Color("#F472B6", 0.85), 1.4, true)
-		canvas.draw_circle(tt_w, 4.5, Color("#F472B6"))
-		canvas.draw_circle(pt_w, 3.8, Color("#38BDF8"))
+		if _tail_fill.visible and _tail_pts.size() >= 2:
+			for ti in range(_tail_pts.size()):
+				var tp_w: Vector2 = xf.call(_tail_pts[ti])
+				canvas.draw_circle(tp_w, 2.2, Color("#E879F9", 0.88))
+				if ti > 0:
+					canvas.draw_line(xf.call(_tail_pts[ti - 1]), tp_w, Color("#E879F9", 0.65), 1.4, true)
+		if visual_pose == "chase_tail" and not _tail_chase_state.is_empty():
+			var hp_w: Vector2 = xf.call(_head_pivot.position)
+			var tt_w: Vector2 = xf.call(_tail_chase_state["tail_target"])
+			var pt_w: Vector2 = xf.call(_tail_chase_state["paw_target"])
+			canvas.draw_line(hp_w, tt_w, Color("#F472B6", 0.85), 1.4, true)
+			canvas.draw_circle(tt_w, 4.5, Color("#F472B6"))
+			canvas.draw_circle(pt_w, 3.8, Color("#38BDF8"))
 
-	# 4. Compact Telemetry Bars (Line 1: State/Gait/Support/Morph; Line 2: 2D Affect V/A + Ear/Tail/Overstim!)
-	var morph_pct := int(round(_transition_ctrl.progress * 100.0))
-	var st_cnt := _gait_ctrl.get_stance_count(_body_profile) if _torso_pose_for(visual_pose) == "walk" else 4
-	var dbg_txt := "%s | %s (%d-PAW) | M:%d%% | BCS %.1f" % [
-		visual_pose, _gait_mode.to_upper(), st_cnt, morph_pct, float(_body_profile.get("bcs", 5.0))
-	]
-	var aff_txt := "V:%+.2f A:%.2f | EAR:%s | TAIL:%s | OV:%d%%" % [
-		float(_affect_state.get("valence", 0.5)),
-		float(_affect_state.get("arousal", 0.4)),
-		str(_affect_state.get("ear_mode", "forward")),
-		str(_affect_state.get("tail_mode", "neutral")),
-		int(round(float(_affect_state.get("pet_arousal", 0.0)) * 100.0))
-	]
-	var w1 := font.get_string_size(dbg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
-	var w2 := font.get_string_size(aff_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
-	var bw := maxf(w1, w2) + 12.0
-	var box := Rect2(Vector2(-bw * 0.5, 16.0), Vector2(bw, 31.0))
-	canvas.draw_rect(box, Color(0.05, 0.08, 0.14, 0.88), true)
-	canvas.draw_rect(box, Color(0.22, 0.78, 0.96, 0.75), false, 1.0)
-	canvas.draw_string(font, box.position + Vector2(6.0, 12.0), dbg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#7DD3FC"))
-	canvas.draw_string(font, box.position + Vector2(6.0, 25.0), aff_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#FDE68A"))
+	# F5: Behavior, Gait, Bone Length Error, Stance Foot Slip & Animation Layer Ownership HUD
+	if draw_beh:
+		var morph_pct := int(round(_transition_ctrl.progress * 100.0))
+		var st_cnt := _gait_ctrl.get_stance_count(_body_profile) if _torso_pose_for(visual_pose) == "walk" else 4
+		var b_err := _skeleton_rig.last_max_bone_len_err if _skeleton_rig != null else 0.0
+		var slip_px := _foot_placement.last_max_stance_slip_px
+		var flight_tag := " FLIGHT!" if (_gait_mode == "gallop" and st_cnt == 0 and _walk_blend > 0.4) else ""
+		var dbg_txt := "%s | %s (%d-PAW%s) | SLIP:%.2fpx | BERR:%.2fpx | M:%d%%" % [
+			visual_pose, _gait_mode.to_upper(), st_cnt, flight_tag, slip_px, b_err, morph_pct
+		]
+		var aff_txt := "V:%+.2f A:%.2f | EAR:%s | TAIL:%s | LAYER:IK+AFFECT" % [
+			float(_affect_state.get("valence", 0.5)),
+			float(_affect_state.get("arousal", 0.4)),
+			str(_affect_state.get("ear_mode", "forward")),
+			str(_affect_state.get("tail_mode", "neutral"))
+		]
+		var w1 := font.get_string_size(dbg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+		var w2 := font.get_string_size(aff_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x
+		var bw := maxf(w1, w2) + 12.0
+		var box := Rect2(Vector2(-bw * 0.5, 16.0), Vector2(bw, 31.0))
+		canvas.draw_rect(box, Color(0.05, 0.08, 0.14, 0.88), true)
+		canvas.draw_rect(box, Color(0.22, 0.78, 0.96, 0.75), false, 1.0)
+		canvas.draw_string(font, box.position + Vector2(6.0, 12.0), dbg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#7DD3FC"))
+		canvas.draw_string(font, box.position + Vector2(6.0, 25.0), aff_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color("#FDE68A"))
 
 func _draw_mini_bar(canvas: Node2D, pos: Vector2, width: float, val: float, col: Color, lbl: String) -> void:
 	var font := ThemeDB.fallback_font

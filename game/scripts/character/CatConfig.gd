@@ -22,18 +22,20 @@ const APPEARANCE := {
 const MOVEMENT := {
 	"walk_speed": 58.0,
 	"min_walk_speed": 28.0,
+	"trot_speed": 142.0,
+	"chase_speed": 185.0,
 	"max_sprint_speed": 215.0,
 	"trot_speed_threshold": 115.0,
 	"gallop_speed_threshold": 165.0,
 	"walk_cycle_px": 40.0,
 	"trot_cycle_px": 46.0,
-	"gallop_cycle_px": 52.0,
+	"gallop_cycle_px": 54.0,
 	"walk_duty": 0.70,
 	"trot_duty": 0.56,
-	"gallop_duty": 0.46,
+	"gallop_duty": 0.26, # Authentic feline sprint duty -> produces two 0-paw flight suspension phases!
 	"walk_lift": 6.4,
 	"trot_lift": 8.6,
-	"gallop_lift": 11.2,
+	"gallop_lift": 12.2,
 	"body_bounce": 0.95,
 	"head_stability": 0.88
 }
