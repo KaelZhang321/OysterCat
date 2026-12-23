@@ -65,10 +65,11 @@ func evaluate_locked_foot(
 		was_stance[idx] = true
 		_prev_was_grounded[idx] = false
 	elif is_stance:
-		# Touchdown transition (Swing -> Stance): anchor exact world contact point!
+		# Touchdown transition (Swing -> Stance): anchor to actual landed swing paw (eliminates vel_lead backward snap!)
 		if not was_stance[idx]:
-			locked_world_x[idx] = raw_world_x
-			_prev_stance_world_x[idx] = raw_world_x
+			var landed_lx := clampf((last_world_foot_x[idx] - cat_world_x) / scale_x, hip_local.x - max_reach_dx, hip_local.x + max_reach_dx)
+			locked_world_x[idx] = cat_world_x + landed_lx * scale_x
+			_prev_stance_world_x[idx] = locked_world_x[idx]
 			_prev_was_grounded[idx] = true
 
 		# Transform locked world anchor back into cat-local coordinates (ZERO slip!)
