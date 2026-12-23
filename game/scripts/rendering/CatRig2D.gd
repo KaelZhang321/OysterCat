@@ -751,10 +751,10 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	# Calm natural breathing (deeper soothing swell when purring — ZERO high-frequency pixel shaking!)
 	var breath := sin(_time * 1.75) * float(CatConfig.ANIMATION["breathing_amp"]) * (1.0 + _purr_amp * 0.65)
 	_pose_frame = _pose_ctrl.evaluate(dt, _time, visual_pose, _pose_elapsed, float(cat.get("state_timer", 5.0)), breath, _body_profile)
-	var dream_ear := float(_pose_frame.get("sleep_ear_twitch", 0.0))
+	var dream_ear := maxf(float(_pose_frame.get("sleep_ear_twitch", 0.0)), float(cat.get("sleep_ear_nudge", 0.0)))
 	if dream_ear > 0.01:
-		_ear_l_twitch = maxf(_ear_l_twitch, dream_ear * 0.75)
-		_ear_r_twitch = maxf(_ear_r_twitch, dream_ear * 0.45)
+		_ear_l_twitch = maxf(_ear_l_twitch, dream_ear * 0.85)
+		_ear_r_twitch = maxf(_ear_r_twitch, dream_ear * 0.55)
 	var body_mot := _gait_ctrl.compute_body_motion(_body_profile, phys_vx)
 	var hop_y: float = float(body_mot["vertical_offset"]) if (is_walking and not is_airborne and spd > 10.0) else 0.0
 
@@ -905,9 +905,31 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 				target_h_pos = Vector2(5.5, -67.0 + cl * 2.2)
 				target_h_rot = -0.34 + cl * 0.04
 			"head_pat":
-				target_t_scale = Vector2(1.06, 0.92 + breath)
-				target_h_pos = Vector2(5.0, -53.5 + sin(_time * 3.2) * 1.0)
-				target_h_rot = 0.06
+				var pvar := str(cat_snapshot.get("pet_reaction_variant", "squint_bliss"))
+				match pvar:
+					"head_tilt":
+						target_t_scale = Vector2(1.02, 0.98 + breath)
+						target_h_pos = Vector2(6.5, -58.5 + sin(_time * 2.4) * 0.8)
+						target_h_rot = 0.26 + sin(_time * 2.2) * 0.05
+					"cheek_rub":
+						var rub := sin(_time * 4.6)
+						target_t_scale = Vector2(1.04, 0.95 + breath)
+						target_h_pos = Vector2(7.5 + rub * 3.8, -55.0 + absf(rub) * 1.4)
+						target_h_rot = -0.14 + rub * 0.16
+					"ear_flutter":
+						target_t_scale = Vector2(1.05, 0.94 + breath)
+						target_h_pos = Vector2(5.5, -55.0 + sin(_time * 5.2) * 1.3)
+						target_h_rot = 0.04 + sin(_time * 5.2) * 0.06
+						_ear_l_twitch = maxf(_ear_l_twitch, absf(sin(_time * 7.5)) * 0.85)
+						_ear_r_twitch = maxf(_ear_r_twitch, absf(cos(_time * 7.5)) * 0.85)
+					"aloof_glance":
+						target_t_scale = Vector2(0.99, 1.02 + breath)
+						target_h_pos = Vector2(3.0, -62.0)
+						target_h_rot = -0.14
+					_:
+						target_t_scale = Vector2(1.06, 0.92 + breath)
+						target_h_pos = Vector2(5.0, -53.5 + sin(_time * 3.2) * 1.0)
+						target_h_rot = 0.06
 			"chin_scratch":
 				target_h_pos = Vector2(6.0, -63.0)
 				target_h_rot = -0.24 + sin(_time * 2.8) * 0.04
@@ -1876,7 +1898,8 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 	var sleep_eye_open := float(_pose_frame.get("eye_open_mult", 0.0)) if visual_pose in ["sleep", "cuddle_nap"] else 1.0
 	var is_sleep := visual_pose in ["sleep", "cuddle_nap"] and sleep_eye_open < 0.18
 	var is_dreamy := visual_pose == "sun_sprawl" or (visual_pose in ["sleep", "cuddle_nap"] and sleep_eye_open >= 0.18)
-	var is_happy := visual_pose in ["celebrate_catch", "knead", "groom", "face_wash", "social_groom", "eat", "drink_water", "head_pat", "belly_roll", "belly_bask", "chin_scratch"]
+	var head_pat_open_eyes := (visual_pose == "head_pat" and str(cat_snapshot.get("pet_reaction_variant", "")) in ["head_tilt", "aloof_glance"])
+	var is_happy := (visual_pose in ["celebrate_catch", "knead", "groom", "face_wash", "social_groom", "eat", "drink_water", "head_pat", "belly_roll", "belly_bask", "chin_scratch"]) and not head_pat_open_eyes
 	var is_yawn_now := (visual_pose == "yawn") or bool(_pose_frame.get("stretch_yawn", false))
 	var is_squint_gt := visual_pose in ["use_litter", "scratch_post", "climb_wall", "climb_tree", "sneeze", "scratch_ear"] or is_yawn_now
 	var is_embarrassed := visual_pose == "miss_embarrassed"
@@ -2280,7 +2303,9 @@ func _draw_motion_debug(canvas: Node2D, show_all: bool = true) -> void:
 		var dbg_txt := "%s | %s (%d-PAW%s) | SLIP:%.2fpx | BERR:%.2fpx | M:%d%%%s" % [
 			visual_pose, _gait_mode.to_upper(), st_cnt, flight_tag, slip_px, b_err, morph_pct, stg_tag
 		]
-		var aff_txt := "V:%+.2f A:%.2f | EAR:%s | TAIL:%s | ANIM:%s" % [
+		var emo_lbl := str(_affect_state.get("emotion_label", "Normal"))
+		var aff_txt := "EMO:%s V:%+.2f A:%.2f | EAR:%s | TAIL:%s | ANIM:%s" % [
+			emo_lbl,
 			float(_affect_state.get("valence", 0.5)),
 			float(_affect_state.get("arousal", 0.4)),
 			str(_affect_state.get("ear_mode", "forward")),

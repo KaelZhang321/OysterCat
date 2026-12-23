@@ -393,6 +393,9 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 		bcs = lerpf(bcs, 5.0, clampf(dt * 0.00025, 0.0, 0.05))
 	cat["body_condition"] = clampf(bcs, 3.6, 7.2)
 	cat["pet_arousal"] = maxf(0.0, float(cat.get("pet_arousal", 0.0)) - 0.08 * dt)
+	cat["sleep_ear_nudge"] = maxf(0.0, float(cat.get("sleep_ear_nudge", 0.0)) - 2.8 * dt)
+	var in_sun := (sunspot_x > 60.0 and absf(float(cat["x"]) - sunspot_x) < 95.0 and float(cat.get("y", 0.0)) < 10.0)
+	CatEmotionController.update_emotions(cat, dt, hour, in_sun)
 
 	# Automated care facilities
 	if has_auto_feed and float(needs["hunger"]) < 42.0:
@@ -962,7 +965,7 @@ func trigger_event(event_type: String) -> void:
 			push_toast("📦 突发事件：神秘快递盒空降！", "点击桌面降落伞纸箱拆开惊喜礼物！", "#D97706")
 			for cat in save_data["cats"]:
 				if not bool(cat["is_typing_mode"]) and not bool(cat["is_away_exploring"]):
-					if float(cat["personality"]["curiosity"]) >= -5.0:
+					if float(cat["personality"]["curiosity"]) >= -5.0 and CatBehaviorController.can_preempt(str(cat["state"]), "walk", false):
 						cat["state"] = "walk"
 						cat["target_x"] = float(active_event["x"])
 						cat["target_y"] = 0.0
@@ -974,7 +977,7 @@ func trigger_event(event_type: String) -> void:
 			save_data["stats"]["zoomies_seen"] = int(save_data["stats"]["zoomies_seen"]) + 1
 			push_toast("⚡ 突发事件：全员疯狂跑酷！", "猫咪们精力爆棚，正在横扫桌面！", "#C084FC")
 			for cat in save_data["cats"]:
-				if not bool(cat["is_typing_mode"]) and not bool(cat["is_away_exploring"]):
+				if not bool(cat["is_typing_mode"]) and not bool(cat["is_away_exploring"]) and CatBehaviorController.can_preempt(str(cat["state"]), "zoomies", false):
 					cat["state"] = "zoomies"
 					cat["state_timer"] = 8.0
 					cat["target_x"] = (world_width - 80.0) if float(cat["x"]) < world_width * 0.5 else 80.0
@@ -1260,93 +1263,29 @@ func pet_cat(cat_id: String, zone: String = "head") -> void:
 	selected_cat_id = cat_id
 	var cat: Dictionary = save_data["cats"][idx]
 	save_data["stats"]["pets"] = int(save_data["stats"]["pets"]) + 1
+
+	var is_thunder := (not active_event.is_empty() and str(active_event.get("type", "")) == "thunderstorm")
+	var res := CatInteractionController.resolve_pet(cat, zone, world_width, _rng, is_thunder)
 	if AudioManager != null:
-		AudioManager.play_sfx("purr_short" if zone != "tail" else "meow", 1.18 if zone == "tail" else 1.0)
-
-	# PetMD Petting-Induced Overstimulation Curve (0.62..0.85 warning tell -> >=0.85 playful hop-away!)
-	var next_arousal := clampf(float(cat.get("pet_arousal", 0.0)) + 0.16, 0.0, 1.0)
-	cat["pet_arousal"] = next_arousal
-	if str(cat["state"]) != "scared_hide" and zone != "tail" and next_arousal >= 0.85:
-		cat["pet_arousal"] = 0.28
-		if not bool(cat["is_typing_mode"]):
-			var away_dir := -1.0 if float(cat["x"]) > world_width * 0.5 else 1.0
-			cat["facing_right"] = away_dir > 0.0
-			cat["state"] = "walk"
-			cat["target_x"] = clampf(float(cat["x"]) + away_dir * 135.0, 90.0, world_width - 90.0)
-			cat["state_timer"] = 3.2
-		_set_bubble(cat, "摸够啦本喵要冷静一下~", 3.2)
-		cat_vfx_requested.emit(cat_id, "sparkle")
-		state_changed.emit()
-		return
-
-	if str(cat["state"]) == "scared_hide":
-		cat["state"] = "loaf"
-		cat["state_timer"] = 4.0
-		cat["growth"]["courage"] = minf(100.0, float(cat["growth"]["courage"]) + 2.5)
-		cat["growth"]["bond_points"] = float(cat["growth"]["bond_points"]) + 8.0
-		cat["needs"]["mood"] = minf(100.0, float(cat["needs"]["mood"]) + 16.0)
-		_set_bubble(cat, "不害怕啦，呼噜噜♥", 3.6)
-		if not active_event.is_empty() and str(active_event.get("type", "")) == "thunderstorm":
-			save_data["stats"]["thunder_comforts"] = int(save_data["stats"]["thunder_comforts"]) + 1
-			grant_keepsake("rain_crystal")
-			append_journal(str(cat["name"]), "⛈️", "在雷雨夜被你温柔安抚，胆量 +2.5、亲密度大幅提升！")
-	elif zone == "tail":
-		# Startled playful tail hop launched purely via vertical velocity impulse (ZERO y teleport!)
-		cat["facing_right"] = not bool(cat["facing_right"])
-		cat["vx"] = (105.0 if bool(cat["facing_right"]) else -105.0)
-		cat["vy"] = 310.0
-		cat["drop_through_platforms"] = true
-		cat["state"] = "falling"
-		cat["needs"]["mood"] = minf(100.0, float(cat["needs"]["mood"]) + 5.0)
-		_set_bubble(cat, "呀! 别抓本喵尾巴!", 2.8)
-	elif zone == "belly":
-		# University of Edinburgh / PetMD Belly Trust Rule:
-		# High bond/trusting -> ecstatic belly_roll; low bond+aloof or overstimulated -> playful bunny_kick!
-		var bond_lv := 1 + int(float(cat["growth"]["bond_points"]) / 100.0)
-		if (bond_lv >= 2 or not Personality.is_aloof(cat["personality"])) and next_arousal < 0.62:
-			if not bool(cat["is_typing_mode"]):
-				cat["state"] = "belly_roll"
-				cat["state_timer"] = 4.6
-			cat["needs"]["mood"] = minf(100.0, float(cat["needs"]["mood"]) + 14.0)
-			cat["growth"]["bond_points"] = float(cat["growth"]["bond_points"]) + 6.0
-			earn_fish(3)
-			_set_bubble(cat, "翻肚皮给撸~ 呼噜噜♥", 3.4)
-		else:
-			if not bool(cat["is_typing_mode"]):
-				cat["state"] = "bunny_kick"
-				cat["state_timer"] = 3.2
-			cat["needs"]["mood"] = minf(100.0, float(cat["needs"]["mood"]) + 5.0)
-			_set_bubble(cat, "肚皮只是展示信任，不准乱摸喵!", 3.2)
-	elif zone == "chin":
-		if not bool(cat["is_typing_mode"]):
-			cat["state"] = "chin_scratch"
-			cat["state_timer"] = 3.8
-		cat["needs"]["mood"] = minf(100.0, float(cat["needs"]["mood"]) + 13.0)
-		cat["growth"]["bond_points"] = float(cat["growth"]["bond_points"]) + 5.5
-		earn_fish(2)
-		_set_bubble(cat, "（耳朵微微压平，尾巴轻甩…）" if next_arousal >= 0.62 else "挠下巴最舒服啦~ 呼噜♥", 3.2)
-	elif Personality.is_aloof(cat["personality"]) and float(cat["needs"]["mood"]) > 90.0:
-		_set_bubble(cat, "摸够啦，朕要高冷一会儿", 2.8)
-		cat["growth"]["bond_points"] = float(cat["growth"]["bond_points"]) + 1.5
-	else:
-		if not bool(cat["is_typing_mode"]):
-			cat["state"] = "head_pat"
-			cat["state_timer"] = 2.8
-		cat["needs"]["mood"] = minf(100.0, float(cat["needs"]["mood"]) + 11.0)
-		cat["growth"]["bond_points"] = float(cat["growth"]["bond_points"]) + 4.5
-		earn_fish(2)
-		if next_arousal >= 0.62:
-			_set_bubble(cat, "（耳朵微微压平，尾巴轻甩…）", 3.0)
-		else:
-			_set_bubble(cat, "摸头贴贴呼噜噜♥" if Personality.is_clingy(cat["personality"]) else "摸头好舒服~♥", 2.8)
+		AudioManager.play_sfx(str(res["sfx"]), float(res["sfx_pitch"]))
+	if int(res["fish_gain"]) > 0:
+		earn_fish(int(res["fish_gain"]))
+	if not str(res["bubble"]).is_empty():
+		_set_bubble(cat, str(res["bubble"]), float(res["bubble_dur"]))
+	if bool(res["comfort_thunder"]):
+		save_data["stats"]["thunder_comforts"] = int(save_data["stats"]["thunder_comforts"]) + 1
+		grant_keepsake("rain_crystal")
+		append_journal(str(cat["name"]), "⛈️", "在雷雨夜被你温柔安抚，胆量 +2.5、亲密度大幅提升！")
 
 	if int(save_data.get("onboarding_step", 4)) == 0:
 		save_data["onboarding_step"] = 1
 
-	cat_vfx_requested.emit(cat_id, "heart" if zone != "tail" else "sparkle")
-	floating_text_requested.emit(float(cat["x"]), float(cat["y"]) + 76.0, "+2🐟 +心情", "#FB7185")
-	_record_daily("pets")
-	check_achievements()
+	cat_vfx_requested.emit(cat_id, str(res["vfx"]))
+	if not str(res["float_text"]).is_empty():
+		floating_text_requested.emit(float(cat["x"]), float(cat["y"]) + 76.0, str(res["float_text"]), "#FB7185")
+	if not bool(res["overstimulated"]):
+		_record_daily("pets")
+		check_achievements()
 	state_changed.emit()
 
 func trigger_cute_trick(cat_id: String) -> void:

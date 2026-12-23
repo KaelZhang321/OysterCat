@@ -15,6 +15,16 @@ static func evaluate(cat: Dictionary, visual_pose: String) -> Dictionary:
 
 	var valence := clampf((mood - 45.0) / 55.0, -1.0, 1.0)
 	var arousal := clampf(energy / 135.0 + pet_arousal * 0.55, 0.0, 1.0)
+	var emo_label := str(cat.get("emotion_label", ""))
+	if cat.has("emotions") and typeof(cat["emotions"]) == TYPE_DICTIONARY:
+		var em: Dictionary = cat["emotions"]
+		var em_hap := float(em.get("happiness", 0.7))
+		var em_alt := float(em.get("alertness", 0.25))
+		var em_eng := float(em.get("energy", 0.7))
+		valence = clampf(lerpf(valence, (em_hap - 0.45) * 1.85, 0.35), -1.0, 1.0)
+		arousal = clampf(lerpf(arousal, maxf(em_eng * 0.72, em_alt), 0.30), 0.0, 1.0)
+	if emo_label.is_empty():
+		emo_label = CatEmotionController.resolve_dominant_emotion(cat)
 
 	if is_sick:
 		valence = minf(valence, -0.48)
@@ -75,5 +85,6 @@ static func evaluate(cat: Dictionary, visual_pose: String) -> Dictionary:
 		"ear_mood": ear_mood_val,
 		"piloerection": 1.0 if tail_mode == "bottlebrush" else 0.0,
 		"overstim_warning": overstim_warning,
-		"pupil_dilation": clampf(0.76 + arousal * 0.44, 0.74, 1.24)
+		"pupil_dilation": clampf(0.76 + arousal * 0.44, 0.74, 1.24),
+		"emotion_label": emo_label
 	}

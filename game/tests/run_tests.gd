@@ -1024,6 +1024,85 @@ func _test_scene_and_shader_load() -> void:
 			prev_p = cur_p
 		_assert(max_step_jump < 2.2, "Sprint 3 pose transitions bound single-frame paw jump smoothly (zero 1-frame snap)", "max_jump=%.2fpx" % max_step_jump)
 
+		# Verify Sprint 4: 6D Emotion Engine, P0-P5 Preemption, Anti-Repeat Autonomous Rhythm, Sleep Escalation & Varied Petting
+		# 1) 6D CatEmotionController evolution & canonical discrete label mapping
+		var em_cat_fear := {"state": "scared_hide", "needs": {"mood": 20.0, "energy": 80.0, "hunger": 80.0, "hygiene": 80.0}, "personality": Personality.create(-35, 0, 0, 0, 0), "growth": {"bond_points": 40.0}, "pet_arousal": 0.0, "is_sick": false}
+		var em_cat_sleep := {"state": "idle", "needs": {"mood": 70.0, "energy": 18.0, "hunger": 85.0, "hygiene": 85.0}, "personality": Personality.create(0, 0, -30, 0, 0), "growth": {"bond_points": 80.0}, "pet_arousal": 0.0, "is_sick": false}
+		var em_cat_cur := {"state": "idle", "needs": {"mood": 82.0, "energy": 78.0, "hunger": 85.0, "hygiene": 85.0}, "personality": Personality.create(20, 10, 10, 45, 0), "growth": {"bond_points": 120.0}, "pet_arousal": 0.0, "is_sick": false}
+		for _ei in range(10):
+			CatEmotionController.update_emotions(em_cat_fear, 0.5, 14, false)
+			CatEmotionController.update_emotions(em_cat_sleep, 0.5, 14, true)
+			CatEmotionController.update_emotions(em_cat_cur, 0.5, 22, false)
+		_assert(str(em_cat_fear["emotion_label"]) == "Fearful" and str(em_cat_sleep["emotion_label"]) == "Sleepy" and str(em_cat_cur["emotion_label"]) in ["Playful", "Curious"], "Sprint 4 CatEmotionController evolves 6D emotions into accurate Fearful/Sleepy/Curious/Playful states")
+
+		# 2) Strict P0-P5 preemption guard (user petting cannot be hijacked by P3/P4 random walk/zoomies!)
+		_assert(not CatBehaviorController.can_preempt("head_pat", "walk", false) and not CatBehaviorController.can_preempt("falling", "head_pat", false) and CatBehaviorController.can_preempt("walk", "head_pat", false) and CatBehaviorController.can_preempt("head_pat", "walk", true), "Sprint 4 CatBehaviorController enforces strict P0-P5 preemption rules")
+
+		# 3) Autonomous 180-decision zero-input life loop: rich variety (>=5 behaviors), zero deadlocks & anti-repeat!
+		var auto_cat: Dictionary = GameManager.save_data["cats"][0].duplicate(true)
+		auto_cat["state"] = "idle"
+		auto_cat["state_timer"] = 2.0
+		var rng_s4 := RandomNumberGenerator.new()
+		rng_s4.seed = 4040
+		var seen_auto := {}
+		var back_to_back_repeats := 0
+		var prev_auto_st := ""
+		for _ai4 in range(80):
+			CatEmotionController.update_emotions(auto_cat, 1.0, 14, false)
+			var dec4 := CatBehaviorController.choose_next_behavior(auto_cat, GameManager.save_data["placed_furniture"], 1440.0, true, 14, rng_s4, [], false, 720.0)
+			var next_st := str(dec4["state"])
+			if next_st == prev_auto_st:
+				back_to_back_repeats += 1
+			prev_auto_st = next_st
+			seen_auto[next_st] = true
+			auto_cat["state"] = next_st
+			auto_cat["state_timer"] = float(dec4.get("duration", 4.0))
+			CatBehaviorController.enforce_watchdog(auto_cat)
+		_assert(seen_auto.size() >= 6 and back_to_back_repeats <= 4, "Sprint 4 autonomous daily cycle produces diverse non-repetitive cat habits with zero deadlocks", "unique=%d repeats=%d" % [seen_auto.size(), back_to_back_repeats])
+
+		# 4) Gentle Sleep Wake-Up Escalation (1st tap -> stays sleeping + ear twitch; 2nd tap -> gentle wake into stretch/yawn)
+		var slp_cat: Dictionary = GameManager.save_data["cats"][0]
+		slp_cat["state"] = "sleep"
+		slp_cat["sleep_disturb_count"] = 0
+		slp_cat["pet_arousal"] = 0.0
+		GameManager.pet_cat(cid, "head")
+		var after_tap1_st := str(slp_cat["state"])
+		var tap1_ear := float(slp_cat.get("sleep_ear_nudge", 0.0))
+		GameManager.pet_cat(cid, "head")
+		var after_tap2_st := str(slp_cat["state"])
+		_assert(after_tap1_st == "sleep" and tap1_ear > 0.5 and after_tap2_st in ["stretch", "yawn"], "Sprint 4 sleeping cat twitches ear on 1st gentle tap and wakes smoothly into stretch/yawn on 2nd tap", "t1=%s ear=%.2f t2=%s" % [after_tap1_st, tap1_ear, after_tap2_st])
+
+		# 5) Non-repetitive Head-Pet Reaction Variants (never repeats same variant twice in a row, spans >= 3 distinct reactions)
+		slp_cat["state"] = "idle"
+		slp_cat["pet_arousal"] = 0.0
+		slp_cat["last_head_variant"] = ""
+		var seen_pet_vars := {}
+		var prev_pvar := ""
+		var repeated_pvar := false
+		for _pv in range(8):
+			slp_cat["pet_arousal"] = 0.0
+			slp_cat["state"] = "idle"
+			GameManager.pet_cat(cid, "head")
+			var cur_pvar := str(slp_cat.get("pet_reaction_variant", ""))
+			if cur_pvar == prev_pvar:
+				repeated_pvar = true
+			prev_pvar = cur_pvar
+			seen_pet_vars[cur_pvar] = true
+		_assert(not repeated_pvar and seen_pet_vars.size() >= 3, "Sprint 4 head petting rotates >= 3 non-repeating expressive micro-reactions", "vars=%d rep=%s" % [seen_pet_vars.size(), str(repeated_pvar)])
+
+		# 6) Emotion-Driven Behavior Bias: Sleepy cat favors rest >> Playful/Curious cat!
+		var sleepy_rest_mult := CatEmotionController.behavior_multiplier(em_cat_sleep, "sleep")
+		var cur_rest_mult := CatEmotionController.behavior_multiplier(em_cat_cur, "sleep")
+		var cur_explore_mult := CatEmotionController.behavior_multiplier(em_cat_cur, "walk")
+		var sleepy_explore_mult := CatEmotionController.behavior_multiplier(em_cat_sleep, "walk")
+		_assert(sleepy_rest_mult > cur_rest_mult * 1.25 and cur_explore_mult > sleepy_explore_mult * 1.15, "Sprint 4 6D emotions genuinely modulate autonomous behavior scores (Sleepy->Rest, Curious->Explore)")
+
+		# 7) CatRig2D renders head_pat variants & unified EMO affect telemetry cleanly
+		slp_cat["state"] = "head_pat"
+		slp_cat["pet_reaction_variant"] = "head_tilt"
+		inst._process(0.05)
+		_assert(not str(rig._affect_state.get("emotion_label", "")).is_empty() and rig._head_pivot.rotation > 0.05, "Sprint 4 CatRig2D renders head_pat micro-variants and unified EMO telemetry cleanly")
+
 		inst._dashboard.open_centered(Vector2(1440, 820))
 		inst._dashboard._process(0.016)
 		inst._dashboard.close_panel()

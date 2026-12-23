@@ -29,6 +29,37 @@ static func priority_for_state(state: String) -> int:
 		return Priority.P5_MICRO
 	return Priority.P4_DAILY
 
+## Strict P0-P5 preemption guard: lower-priority autonomous actions NEVER interrupt higher-priority user/safety states!
+static func can_preempt(current_state: String, incoming_state: String, timer_expired: bool = false) -> bool:
+	var p_cur := priority_for_state(current_state)
+	var p_inc := priority_for_state(incoming_state)
+	if p_cur == Priority.P0_SAFETY and p_inc > Priority.P0_SAFETY:
+		return false
+	if timer_expired:
+		return true
+	return p_inc <= p_cur
+
+## Maintains a 3-slot recent behavior history ring buffer to eliminate repetitive single-action loops.
+static func record_recent_state(cat: Dictionary, state: String) -> void:
+	if state.is_empty() or state == "idle":
+		return
+	var hist: Array = cat.get("recent_states", [])
+	hist.append(state)
+	while hist.size() > 3:
+		hist.pop_front()
+	cat["recent_states"] = hist
+
+static func recent_repeat_penalty(cat: Dictionary, state: String) -> float:
+	var hist: Array = cat.get("recent_states", [])
+	if hist.is_empty():
+		return 1.0
+	if str(hist[hist.size() - 1]) == state:
+		return 0.08 # Strongly prevent immediate back-to-back repeat
+	for i in range(hist.size() - 1):
+		if str(hist[i]) == state:
+			return 0.45
+	return 1.0
+
 ## Guards against state-timer NaN, negative runaway, or infinite stuck states.
 static func enforce_watchdog(cat: Dictionary) -> bool:
 	var st := str(cat.get("state", "idle"))
@@ -42,10 +73,21 @@ static func enforce_watchdog(cat: Dictionary) -> bool:
 		return true
 	return false
 
+## Verifies every chosen behavior satisfies valid spatial & energy preconditions.
+static func validate_preconditions(cat: Dictionary, dec: Dictionary, world_width: float) -> Dictionary:
+	var st := str(dec.get("state", "idle"))
+	if st in ["approach_window_climb", "approach_tree_climb"] and float(dec.get("target_y", 0.0)) < 40.0:
+		dec["state"] = "walk"
+		dec["target_y"] = 0.0
+		dec["duration"] = 4.5
+	dec["target_x"] = clampf(float(dec.get("target_x", cat.get("x", 240.0))), 65.0, maxf(130.0, world_width - 65.0))
+	dec["duration"] = clampf(float(dec.get("duration", 4.0)), 1.5, MAX_STATE_DURATION_SEC)
+	return dec
+
 ## Decides next autonomous behavior when state_timer expires:
 ## 1) Elevated perch safe jump-off (P2)
 ## 2) Ethological Markov follow-ups (nap -> stretch/yawn, meal -> face_wash)
-## 3) UtilityAI weighted softmax selection with EnvironmentController surfaces & sunlight
+## 3) Emotion-weighted & anti-repeat UtilityAI softmax selection with precondition validation
 static func choose_next_behavior(
 	cat: Dictionary,
 	placed_furniture: Array,
@@ -58,6 +100,7 @@ static func choose_next_behavior(
 	sunspot_x: float
 ) -> Dictionary:
 	var st := str(cat.get("state", "idle"))
+	record_recent_state(cat, st)
 
 	# 1. Finishing elevated perch -> safe ballistic hop-off
 	if st in ["perch_window", "perch_high", "ride_vacuum"] and float(cat.get("y", 0.0)) > 12.0:
@@ -72,7 +115,7 @@ static func choose_next_behavior(
 	# 2. Ethological Markov Chains (Stanton 2015)
 	if st in ["sleep", "sun_sprawl", "loaf"] and rng.randf() < 0.60:
 		var wake_st := "stretch" if rng.randf() < 0.72 else "yawn"
-		return {
+		return validate_preconditions(cat, {
 			"kind": "markov",
 			"state": wake_st,
 			"duration": 4.2 if wake_st == "stretch" else 2.2,
@@ -80,10 +123,10 @@ static func choose_next_behavior(
 			"target_y": 0.0,
 			"furniture_id": "",
 			"bubble": "睡醒伸个大懒腰~" if wake_st == "stretch" else "哈欠~"
-		}
+		}, world_width)
 
 	if st in ["eat", "drink_water"] and rng.randf() < 0.65:
-		return {
+		return validate_preconditions(cat, {
 			"kind": "markov",
 			"state": "face_wash",
 			"duration": 4.6,
@@ -91,9 +134,9 @@ static func choose_next_behavior(
 			"target_y": 0.0,
 			"furniture_id": "",
 			"bubble": "吃饱擦擦胡须~"
-		}
+		}, world_width)
 
-	# 3. UtilityAI Softmax Decision
+	# 3. Emotion-Weighted, Cooldown-Gated & Anti-Repeat UtilityAI Softmax Decision
 	var dec := UtilityAI.decide_next_action(
 		cat,
 		placed_furniture,
@@ -106,4 +149,4 @@ static func choose_next_behavior(
 		sunspot_x
 	)
 	dec["kind"] = "utility"
-	return dec
+	return validate_preconditions(cat, dec, world_width)

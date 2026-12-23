@@ -282,6 +282,13 @@ static func decide_next_action(
 			sprint_x, 0.0, rng.randf_range(4.0, 6.5), "", "起飞冲刺!!!"
 		))
 
+	# Sprint 4: Modulate all Utility candidates with 6D Emotion Engine + anti-repeat recent-state history!
+	for c in candidates:
+		var st_c := str(c["state"])
+		var emo_m := CatEmotionController.behavior_multiplier(cat, st_c)
+		var rep_m := CatBehaviorController.recent_repeat_penalty(cat, st_c)
+		c["score"] = maxf(0.01, float(c["score"]) * emo_m * rep_m)
+
 	return _softmax_select(candidates, 12.0, rng)
 
 static func _cd(cooldowns: Dictionary, state_name: String) -> float:
