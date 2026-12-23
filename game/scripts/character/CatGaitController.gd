@@ -6,10 +6,10 @@ extends RefCounted
 
 const LEG_NAMES := ["LH", "LF", "RH", "RF"] # 0:FarHind, 1:FarFront, 2:NearHind, 3:NearFront
 
-# Biomechanical Quadruped Gait Phase Table [LH, LF, RH, RF]
+# Biomechanical Quadruped Gait Phase Table [0:LH, 1:LF, 2:RH, 3:RF]
 const GAIT_PHASES := {
-	"walk":   [0.00, 0.25, 0.50, 0.75], # 4-beat lateral sequence (LH -> LF -> RH -> RF)
-	"trot":   [0.00, 0.58, 0.50, 0.08], # Diagonal pairs (LH+RF vs RH+LF) with 2D visual separation
+	"walk":   [0.50, 0.75, 0.00, 0.25], # Canonical unrestrained feline 4-beat lateral sequence (RH -> RF -> LH -> LF)
+	"trot":   [0.00, 0.54, 0.50, 0.04], # Diagonal pairs (LH+RF vs RH+LF) with 2D visual separation
 	"gallop": [0.00, 0.50, 0.18, 0.68]  # Left-lead rotary sprint: 2x 0-paw flight phases + zero near/far leg overlap!
 }
 
@@ -59,20 +59,24 @@ static func compute_continuous_gait_params(spd_norm: float, tlen: float) -> Dict
 	var cycle_len := lerpf(float(CatConfig.MOVEMENT["walk_cycle_px"]), float(CatConfig.MOVEMENT["gallop_cycle_px"]), s) * tlen
 	var lift_h := lerpf(float(CatConfig.MOVEMENT["walk_lift"]), float(CatConfig.MOVEMENT["gallop_lift"]), s)
 	# Smooth 3-stage interlimb phase transition:
-	# s=0.0 Walk [0.00, 0.25, 0.50, 0.75] -> s=0.5 Trot [0.00, 0.58, 0.50, 0.08] -> s=1.0 Gallop [0.14, 0.64, 0.00, 0.50]
+	# s=0.0 Walk [0.50, 0.75, 0.00, 0.25] (RH->RF->LH->LF) -> s=0.5 Trot [0.00, 0.54, 0.50, 0.04] -> s=1.0 Gallop [0.00, 0.50, 0.18, 0.68]
 	var phases: Array
 	if s <= 0.5:
 		var u := clampf(s * 2.0, 0.0, 1.0)
 		var sm := u * u * (3.0 - 2.0 * u)
-		var f_off := lerpf(0.25, 0.58, sm)
-		phases = [0.00, f_off, 0.50, fposmod(f_off + 0.50, 1.0)]
+		phases = [
+			fposmod(lerpf(0.50, 0.00, sm), 1.0),
+			fposmod(lerpf(0.75, 0.54, sm), 1.0),
+			fposmod(lerpf(0.00, 0.50, sm), 1.0),
+			fposmod(lerpf(0.25, 0.04, sm), 1.0)
+		]
 	else:
 		var u := clampf((s - 0.5) * 2.0, 0.0, 1.0)
 		var sm := u * u * (3.0 - 2.0 * u)
 		if sm >= 0.72:
 			phases = [0.00, 0.50, 0.18, 0.68]
 		else:
-			phases = [0.00, lerpf(0.58, 0.50, sm), lerpf(0.50, 0.18, sm), lerpf(0.08, 0.68, sm)]
+			phases = [0.00, lerpf(0.54, 0.50, sm), lerpf(0.50, 0.18, sm), lerpf(0.04, 0.68, sm)]
 	return {
 		"duty": duty,
 		"cycle_len": maxf(16.0, cycle_len),
@@ -80,20 +84,34 @@ static func compute_continuous_gait_params(spd_norm: float, tlen: float) -> Dict
 		"phases": phases
 	}
 
+func reset_phase() -> void:
+	stride_dist = 0.0
+	walk_blend = 0.0
+	speed_norm = 0.0
+	gait_mode = "walk"
+
+func _active_cfg() -> GaitConfig:
+	match gait_mode:
+		"trot": return trot_cfg
+		"gallop": return gallop_cfg
+		_: return walk_cfg
+
 func step(dt: float, phys_vx: float, is_walking: bool, is_gallop: bool, is_airborne: bool, lifecycle_scale: float) -> void:
+	var d := maxf(0.0, dt)
 	var spd := absf(phys_vx)
 	if is_walking and not is_airborne:
-		if spd > 4.0:
-			stride_dist += spd * dt / maxf(0.1, lifecycle_scale)
-			walk_blend = lerpf(walk_blend, 1.0, clampf(dt * 11.0, 0.0, 1.0))
+		if spd > 2.0:
+			# Phase is strictly distance-coupled, NOT frame-rate-coupled (identical cadence at 30 / 60 / 120 FPS!)
+			stride_dist += spd * d / maxf(0.1, lifecycle_scale)
+			walk_blend = move_toward(walk_blend, 1.0, d * 6.5)
 		else:
-			walk_blend = lerpf(walk_blend, 0.0, clampf(dt * 9.0, 0.0, 1.0))
+			walk_blend = move_toward(walk_blend, 0.0, d * 5.0)
 		var min_v: float = float(CatConfig.MOVEMENT["min_walk_speed"])
 		var max_v: float = float(CatConfig.MOVEMENT["max_sprint_speed"])
 		var target_sn := clampf((spd - min_v) / maxf(1.0, max_v - min_v), 0.0, 1.0)
 		if is_gallop:
-			target_sn = maxf(target_sn, 0.65)
-		speed_norm = lerpf(speed_norm, target_sn, clampf(dt * 8.0, 0.0, 1.0))
+			target_sn = maxf(target_sn, 0.78)
+		speed_norm = move_toward(speed_norm, target_sn, d * 3.2)
 		if is_gallop and spd >= float(CatConfig.MOVEMENT["gallop_speed_threshold"]):
 			gait_mode = "gallop"
 		elif spd >= float(CatConfig.MOVEMENT["trot_speed_threshold"]) or is_gallop:
@@ -101,34 +119,26 @@ func step(dt: float, phys_vx: float, is_walking: bool, is_gallop: bool, is_airbo
 		else:
 			gait_mode = "walk"
 	else:
-		walk_blend = lerpf(walk_blend, 0.0, clampf(dt * 10.0, 0.0, 1.0))
-		speed_norm = lerpf(speed_norm, 0.0, clampf(dt * 6.0, 0.0, 1.0))
+		walk_blend = move_toward(walk_blend, 0.0, d * 5.0)
+		speed_norm = move_toward(speed_norm, 0.0, d * 2.5)
 
-func _effective_speed_norm() -> float:
-	if gait_mode == "gallop":
-		return maxf(speed_norm, 0.92)
-	elif gait_mode == "trot":
-		return clampf(speed_norm, 0.48, 0.72)
-	return minf(speed_norm, 0.28)
-
-func cycle_length_for(body_profile: Dictionary) -> float:
-	var tlen: float = float(body_profile.get("torso_len", 1.0))
-	return maxf(16.0, float(compute_continuous_gait_params(_effective_speed_norm(), tlen)["cycle_len"]) * debug_cycle_mult)
+func cycle_length_for(body_profile: Dictionary = {}) -> float:
+	var tlen := clampf(float(body_profile.get("torso_len", 1.0)), 0.75, 1.35)
+	return maxf(12.0, _active_cfg().stride_length * tlen * maxf(0.25, debug_cycle_mult))
 
 ## Unified single gait phase [0..1) shared by all 4 legs AND body/spine/head motion (Audit A-02 fix!)
-func get_gait_phase(body_profile: Dictionary) -> float:
-	return fposmod(stride_dist / maxf(16.0, cycle_length_for(body_profile)), 1.0)
+func get_gait_phase(body_profile: Dictionary = {}) -> float:
+	return fposmod(stride_dist / maxf(12.0, cycle_length_for(body_profile)), 1.0)
 
 func eval_foot(idx: int, body_profile: Dictionary) -> Dictionary:
-	var tlen: float = float(body_profile.get("torso_len", 1.0))
-	var gp := compute_continuous_gait_params(_effective_speed_norm(), tlen)
-	var cycle_len: float = maxf(16.0, float(gp["cycle_len"]) * debug_cycle_mult)
-	var duty: float = float(gp["duty"])
-	var lift_h: float = float(gp["lift_h"]) * debug_lift_mult
-	var phases: Array = gp["phases"]
+	assert(idx >= 0 and idx < 4, "Leg index must be [LH, LF, RH, RF].")
+	var cfg := _active_cfg()
+	var cycle_len: float = cycle_length_for(body_profile)
+	var duty: float = clampf(cfg.stance_ratio, 0.12, 0.90)
+	var lift_h: float = cfg.swing_height * debug_lift_mult
 
-	var base_u := fposmod(stride_dist / cycle_len, 1.0)
-	var u := fposmod(base_u + float(phases[idx]), 1.0)
+	var base_u := get_gait_phase(body_profile)
+	var u := fposmod(base_u + cfg.get_phase(idx), 1.0)
 	var is_gal := (gait_mode == "gallop")
 	var is_front := (idx == 1 or idx == 3)
 	var stance_span := maxf(duty * cycle_len, cycle_len * (0.28 if is_gal else 0.54))
@@ -180,10 +190,12 @@ func eval_foot(idx: int, body_profile: Dictionary) -> Dictionary:
 	return {
 		"leg": LEG_NAMES[idx],
 		"pos": Vector2(hip.x + blended_dx, gy - blended_lift),
-		"is_stance": (swing_u < 0.0) or (walk_blend <= 0.25),
-		"swing_u": swing_u if walk_blend > 0.25 else -1.0,
+		"is_stance": (swing_u < 0.0) or (walk_blend <= 0.15),
+		"swing_u": swing_u if walk_blend > 0.15 else -1.0,
 		"stance_s": stance_s,
 		"toe_off_roll": toe_off_roll * walk_blend,
+		"phase": u,
+		"lift": blended_lift
 	}
 
 func get_stance_count(body_profile: Dictionary) -> int:
@@ -198,7 +210,8 @@ func get_stance_count(body_profile: Dictionary) -> int:
 ## Outputs vertical_offset, pitch, spine_stretch, flight_factor, head_stabilization & tail_follow from single gait phase!
 func compute_body_motion(body_profile: Dictionary, phys_vx: float) -> Dictionary:
 	var ang := get_gait_phase(body_profile) * TAU
-	var intensity := clampf(absf(phys_vx) / 120.0, 0.0, 1.0) * walk_blend
+	var cfg := _active_cfg()
+	var intensity := clampf(absf(phys_vx) / 180.0, 0.0, 1.0) * walk_blend
 	var is_gal := (gait_mode == "gallop")
 	var st_cnt := get_stance_count(body_profile)
 	var flight_f := (1.0 if (is_gal and st_cnt == 0 and walk_blend > 0.4) else 0.0)
@@ -206,23 +219,24 @@ func compute_body_motion(body_profile: Dictionary, phys_vx: float) -> Dictionary
 	var pitch_v: float
 	var stretch_v: float
 	if is_gal:
-		# Authentic rotary gallop spinal coupling:
-		# Hind push-off (ang ~ 0.1..1.5) -> nose-up & stretched extended flight -> forepaw catch (ang ~ 3.2..4.5) -> nose-down & arched gathered flight!
+		# Authentic rotary gallop spinal coupling driven by active GaitConfig:
+		# Hind push-off -> nose-up & stretched extended flight -> forepaw catch -> nose-down & arched gathered flight!
 		var ext_wave := sin(ang - 0.35)
 		var pitch_wave := -cos(ang - 0.55)
 		var flight_lift := flight_f * 5.2 * walk_blend
 		vert = (-maxf(0.0, sin(ang * 2.0 - 0.4)) * clampf(absf(phys_vx) * 0.032, 3.2, 7.2) * walk_blend) - flight_lift
-		pitch_v = pitch_wave * 0.115 * walk_blend
-		stretch_v = ext_wave * 0.095 * walk_blend
+		pitch_v = pitch_wave * cfg.body_pitch * walk_blend
+		stretch_v = ext_wave * cfg.spine_flex * walk_blend
 	else:
-		vert = -absf(sin(ang)) * float(CatConfig.MOVEMENT["body_bounce"]) * walk_blend
-		pitch_v = sin(ang) * 0.016 * walk_blend
-		stretch_v = cos(ang) * 0.012 * walk_blend
+		vert = -absf(sin(ang)) * cfg.body_bounce * walk_blend
+		pitch_v = sin(ang) * cfg.body_pitch * walk_blend
+		stretch_v = cos(ang) * cfg.spine_flex * walk_blend
 	return {
 		"vertical_offset": vert,
 		"pitch": pitch_v,
 		"spine_stretch": stretch_v,
 		"flight_factor": flight_f,
+		"stance_count": st_cnt,
 		"head_stabilization": float(CatConfig.MOVEMENT["head_stability"]) * intensity,
 		"tail_follow": float(CatConfig.ANIMATION["tail_inertia"])
 	}
@@ -240,7 +254,7 @@ static func solve_hind_3seg_bio(
 	is_far: bool,
 	appearance: CatAppearanceConfig = null
 ) -> Array[Vector2]:
-	var lens := appearance.get_hind_lengths() if appearance != null else Vector3(10.2, 11.4, 10.6)
+	var lens := appearance.get_hind_lengths() if appearance != null else Vector3(10.2, 12.2, 11.2)
 	var reach := appearance.max_reach_ratio if appearance != null else 0.96
 	return CatIKController.solve_hind_3seg_fixed(hip, foot, lens, stance_s, swing_u, is_far, reach)
 

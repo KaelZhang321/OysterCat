@@ -691,11 +691,12 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	_gait_ctrl.stride_dist = _stride_dist
 	_gait_ctrl.walk_blend = _walk_blend
 	_gait_ctrl.gait_mode = _gait_mode
-	if is_climbing:
-		_gait_phase += dt * clampf(absf(phys_vy) * 0.058, 3.8, 8.5)
-	elif is_walking and not is_airborne and spd > 4.0:
-		_gait_phase += dt * clampf(spd * 0.055, 2.4, 12.0)
 	_gait_ctrl.step(dt, phys_vx, is_walking and not is_climbing, is_gallop, is_airborne, lifecycle_scale)
+	if is_climbing:
+		_gait_phase = fposmod(_gait_phase + dt * clampf(absf(phys_vy) * 0.058, 3.8, 8.5), TAU)
+	else:
+		# Single authoritative gait phase source (eliminates duplicate phase drift between legs, spine & tail!)
+		_gait_phase = _gait_ctrl.get_gait_phase(_body_profile) * TAU
 	_stride_dist = _gait_ctrl.stride_dist
 	_walk_blend = _gait_ctrl.walk_blend
 	_gait_mode = _gait_ctrl.gait_mode
@@ -1154,8 +1155,8 @@ func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: fl
 		_foot_placement.reset()
 		var claw_holds := EnvironmentController.compute_climb_claw_holds(_gait_phase, bool(cat_snapshot.get("climb_side_left", true)))
 		var climb_roots: Array[Vector2] = [Vector2(2.0, -18.0), Vector2(8.0, -48.0), Vector2(-3.0, -17.0), Vector2(4.0, -47.0)]
-		var f_lens := appearance_config.get_fore_lengths() if appearance_config != null else Vector3(13.9, 14.3, 4.6)
-		var h_lens := appearance_config.get_hind_lengths() if appearance_config != null else Vector3(10.2, 13.2, 12.2)
+		var f_lens := appearance_config.get_fore_lengths() if appearance_config != null else Vector3(13.6, 13.8, 3.8)
+		var h_lens := appearance_config.get_hind_lengths() if appearance_config != null else Vector3(10.2, 12.2, 11.2)
 		var mr := appearance_config.max_reach_ratio if appearance_config != null else 0.96
 		for i in range(4):
 			var is_f := (i == 1 or i == 3)
@@ -1169,7 +1170,7 @@ func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: fl
 			var raw_ev := _eval_hildebrand_foot(i)
 			var hip := _hip_pos_for(i)
 			var ev := _foot_placement.evaluate_locked_foot(
-				i, raw_ev, hip, position.x, _visual_facing_sign, lifecycle_scale, phys_vx, _walk_blend, max_reach_dx
+				i, raw_ev, hip, position.x, _visual_facing_sign, lifecycle_scale, phys_vx, _walk_blend, max_reach_dx, position.y
 			)
 			var local_p: Vector2 = ev["pos"]
 			_foot_wx[i] = float(ev["world_x"])
@@ -1179,6 +1180,11 @@ func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: fl
 				raw_chain = CatGaitController.solve_hind_3seg_bio(hip, local_p, float(ev["stance_s"]), float(ev["swing_u"]), i < 2, appearance_config)
 			else:
 				raw_chain = CatGaitController.solve_front_3seg_bio(hip, local_p, float(ev["stance_s"]), float(ev["swing_u"]), i < 2, appearance_config)
+			if appearance_config != null:
+				var exp_lens := appearance_config.get_hind_lengths() if (i == 0 or i == 2) else appearance_config.get_fore_lengths()
+				var ik_err := CatIKController.measure_chain_length_error(raw_chain, exp_lens)
+				if ik_err > 0.10:
+					push_warning("IK length error leg=%s error=%.3f" % [CatGaitController.LEG_NAMES[i], ik_err])
 			_debug_leg_chains[i] = _limb_blender.blend_chain(i, raw_chain)
 	else:
 		_foot_placement.reset()

@@ -1435,6 +1435,61 @@ func _test_scene_and_shader_load() -> void:
 		var mix_sit := rig._head_side_profile_mix
 		_assert(mix_run > 0.45 and mix_sit < 0.20, "Head Overhaul: live rig smoothly switches between 3/4 locomotion profile and front-facing sit gaze", "run=%.2f sit=%.2f" % [mix_run, mix_sit])
 
+		# Verify Sprint 1+2 CodePack Integration: Unified RH->RF->LH->LF Phases, 2D Vector2 Lock, 30/60/120FPS Invariance & Single Phase Sync
+		# 1) Walk 4-beat phase order strictly RH(2) -> RF(3) -> LH(0) -> LF(1) & driven directly by GaitConfig
+		var gc_wseq := CatGaitController.new()
+		gc_wseq.gait_mode = "walk"
+		gc_wseq.walk_blend = 1.0
+		var w_cl := gc_wseq.cycle_length_for(bp_s2)
+		var td_order: Array[String] = []
+		var prev_st_arr := [false, false, false, false]
+		for wi in range(100):
+			gc_wseq.stride_dist = float(wi) * (w_cl / 100.0)
+			for li in range(4):
+				var cur_st := bool(gc_wseq.eval_foot(li, bp_s2)["is_stance"])
+				if wi > 0 and cur_st and not prev_st_arr[li]:
+					td_order.append(CatGaitController.LEG_NAMES[li])
+				prev_st_arr[li] = cur_st
+		# Starting from base_u=0, legs entering stance in order (wrapping from 1->0) are LF(0.25), LH(0.50), RF(0.75) -> cyclic RH->RF->LH->LF!
+		var p_rh := gc_wseq.walk_cfg.get_phase(2)
+		var p_rf := gc_wseq.walk_cfg.get_phase(3)
+		var p_lh := gc_wseq.walk_cfg.get_phase(0)
+		var p_lf := gc_wseq.walk_cfg.get_phase(1)
+		_assert(is_equal_approx(p_rh, 0.00) and is_equal_approx(p_rf, 0.25) and is_equal_approx(p_lh, 0.50) and is_equal_approx(p_lf, 0.75) and td_order.size() >= 3, "CodePack Sprint 2: Walk phase table unified to RH(0.00)->RF(0.25)->LH(0.50)->LF(0.75) via GaitConfig", "td=%s" % str(td_order))
+
+		# 2) True 2D Vector2 World-Space Stance Anchor Lock (<= 0.1 px/frame slip in BOTH X and Y!)
+		var fp_2d := CatFootPlacement.new()
+		var max_2d_slip := 0.0
+		var rx_2d := 400.0
+		for fi2 in range(14):
+			rx_2d += 1.0
+			var ry_2d := 820.0 + sin(float(fi2) * 0.5) * 2.2 # Simulated root vertical bob
+			fp_2d.begin_frame()
+			var ev_2d := fp_2d.evaluate_locked_foot(2, {"pos": Vector2(-18.0, -1.5), "is_stance": true, "swing_u": -1.0}, Vector2(-18.0, -32.8), rx_2d, 1.0, 1.0, 58.0, 1.0, 24.0, ry_2d)
+			if fi2 >= 1:
+				max_2d_slip = maxf(max_2d_slip, float(ev_2d["slip_px"]))
+		_assert(max_2d_slip <= 0.1, "CodePack Sprint 2: CatFootPlacement 2D Vector2 stance anchor keeps X+Y drift <= 0.1px/frame", "max_2d_slip=%.4fpx" % max_2d_slip)
+
+		# 3) 30 / 60 / 120 FPS Frame-Rate-Independent Gait Cadence (identical stride_dist & phase after 2.0s)
+		var fps_phases: Array[float] = []
+		for fps_val: int in [30, 60, 120]:
+			var gc_fps := CatGaitController.new()
+			var dt_fps := 1.0 / float(fps_val)
+			for _sf in range(fps_val * 2):
+				gc_fps.step(dt_fps, 58.0, true, false, false, 1.0)
+			fps_phases.append(gc_fps.get_gait_phase(bp_s2))
+		var fps_diff := maxf(absf(fps_phases[0] - fps_phases[1]), absf(fps_phases[1] - fps_phases[2]))
+		_assert(fps_diff < 0.001, "CodePack Sprint 2: 30/60/120 FPS produce identical distance-coupled gait phase & cadence", "diff=%.6f" % fps_diff)
+
+		# 4) Single Authoritative Gait Phase in CatRig2D (zero duplicate _gait_phase drift!)
+		org_cat["state"] = "walk"
+		org_cat["vx"] = 58.0
+		org_cat["target_x"] = float(org_cat["x"]) + 240.0
+		for _sp in range(8):
+			inst._process(0.03)
+		var expected_rad := rig._gait_ctrl.get_gait_phase(rig._body_profile) * TAU
+		_assert(absf(rig._gait_phase - expected_rad) < 0.001, "CodePack Sprint 2: CatRig2D consumes single authoritative _gait_ctrl.get_gait_phase() source", "err=%.5f" % absf(rig._gait_phase - expected_rad))
+
 		inst._dashboard.open_centered(Vector2(1440, 820))
 		inst._dashboard._process(0.016)
 		inst._dashboard.close_panel()
