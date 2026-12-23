@@ -155,20 +155,31 @@ void fragment() {
 			col = mix(col, pattern_secondary.rgb, star);
 		}
 	}
-
-	// Soft 3D Dome Volumetric Shading (uses skin's bodyShade for crisp dark/light coat depth!)
+	// Soft 3D Dome Volumetric Shading with seamless head-to-neck & shoulder-to-neck falloff (eliminates cutout seam!)
 	float radial_d = length((uv - vec2(0.46, 0.34)) * vec2(1.15, 1.05));
-	float dome_rim = smoothstep(0.38, 0.92, radial_d);
-	float bot_shade = smoothstep(0.62, 1.0, uv.y);
-	float shade_amt = clamp(dome_rim * 0.48 + bot_shade * 0.45, 0.0, 0.72);
+	float dome_rim = smoothstep(0.40, 0.94, radial_d);
+	float bot_shade = smoothstep(0.64, 1.0, uv.y);
+	float seam_soften = 0.0;
+	if (part_kind == 1) {
+		// Soften lower chin/throat rim so head fuses organically into neck bridge instead of floating like a cutout disc
+		seam_soften = (1.0 - smoothstep(0.16, 0.44, abs(uv.x - 0.50))) * smoothstep(0.56, 0.96, uv.y);
+	} else if (part_kind == 0) {
+		if (pose_kind == 1) {
+			seam_soften = (1.0 - smoothstep(0.16, 0.38, abs(uv.x - 0.50))) * (1.0 - smoothstep(0.04, 0.24, uv.y));
+		} else if (pose_kind == 0) {
+			seam_soften = smoothstep(0.70, 0.96, uv.x) * (1.0 - smoothstep(0.18, 0.62, uv.y));
+		}
+	}
+	float shade_amt = clamp((dome_rim * 0.44 + bot_shade * 0.42) * (1.0 - seam_soften * 0.82), 0.0, 0.68);
 	col = mix(col, shade_color.rgb, shade_amt);
 
-	// Crisp subtle dome top specular sheen + soft studio rim light (scaled by luminance so dark coats stay sleek obsidian!)
+	// Crisp subtle dome top specular sheen + soft studio rim light (faded at neck join for unified body volume)
 	float lum = dot(base_color.rgb, vec3(0.299, 0.587, 0.114));
 	float spec = (1.0 - smoothstep(0.04, 0.36, length((uv - vec2(0.44, 0.26)) * vec2(1.3, 1.8))));
-	col += vec3(0.06, 0.07, 0.08) * spec * mix(0.55, 1.0, lum);
-	float top_rim = smoothstep(0.20, 0.0, uv.y) * smoothstep(0.08, 0.45, uv.x) * (1.0 - smoothstep(0.68, 0.96, uv.x));
-	col += vec3(0.11, 0.13, 0.17) * top_rim * mix(0.45, 0.72, lum);
+	col += vec3(0.055, 0.065, 0.075) * spec * mix(0.55, 1.0, lum);
+	float top_rim = smoothstep(0.20, 0.0, uv.y) * smoothstep(0.08, 0.45, uv.x) * (1.0 - smoothstep(0.68, 0.94, uv.x)) * (1.0 - seam_soften * 0.75);
+	col += vec3(0.10, 0.12, 0.16) * top_rim * mix(0.45, 0.70, lum);
+
 
 	COLOR = vec4(col, COLOR.a);
 }

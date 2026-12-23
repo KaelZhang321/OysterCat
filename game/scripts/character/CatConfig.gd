@@ -33,10 +33,10 @@ const MOVEMENT := {
 	"walk_duty": 0.70,
 	"trot_duty": 0.56,
 	"gallop_duty": 0.26, # Authentic feline sprint duty -> produces two 0-paw flight suspension phases!
-	"walk_lift": 4.8,
-	"trot_lift": 6.8,
-	"gallop_lift": 10.2,
-	"body_bounce": 0.72,
+	"walk_lift": 4.0,
+	"trot_lift": 5.8,
+	"gallop_lift": 9.0,
+	"body_bounce": 0.48,
 	"head_stability": 0.93
 }
 
@@ -59,7 +59,7 @@ const ANIMATION := {
 	"turn_duration": 0.34,
 	"tail_inertia": 0.55,
 	"tail_max_bend_rad": 0.56, # ~32 deg per vertebra (FABRIK constraint)
-	"breathing_amp": 0.022,
+	"breathing_amp": 0.016,
 	"blink_min_sec": 3.2,
 	"blink_max_sec": 6.8,
 	"slow_blink_sec": 0.95,

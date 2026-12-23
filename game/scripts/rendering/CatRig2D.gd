@@ -668,9 +668,9 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		if visual_pose == "chase_tail":
 			_gait_ctrl.reset_tail_chase()
 		if visual_pose in ["chase_mouse", "zoomies", "scared_hide", "scratch_post", "sneeze"]:
-			trigger_squash_impulse(Vector2(-1.6, 2.2))
+			trigger_squash_impulse(Vector2(-0.75, 0.95))
 		elif visual_pose in ["sleep", "loaf", "play_box", "eat", "head_pat", "belly_roll", "belly_bask", "sun_sprawl"]:
-			trigger_squash_impulse(Vector2(1.7, -1.6))
+			trigger_squash_impulse(Vector2(0.85, -0.75))
 	else:
 		_pose_elapsed += dt
 		# Trigger multi-stage life-action torso transitions (BellyUp lower/side_lie/roll/recover & Sleep lie_down/curl/wake)
@@ -1015,19 +1015,19 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 				target_t_scale = Vector2(1.0 + breath, 1.0 - breath * 0.5)
 				target_h_pos = Vector2(18.0, -37.0)
 			"walk", "celebrate_catch":
-				# Unified single gait phase + organically nested skull on proud feline neck + predator head stabilization!
+				# Restrained organic gait coupling (spine wave carries flex; skull nested directly into neck crest!)
 				var w_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
-				target_t_scale = Vector2(1.0 + cos(w_ang) * 0.011 * _walk_blend, 1.0 - cos(w_ang) * 0.008 * _walk_blend)
-				target_t_rot = sin(w_ang) * 0.016 * _walk_blend
-				target_h_pos = Vector2(28.5 * tlen, -51.0 - leg_lift - (nlen - 1.0) * 5.5 + absf(sin(w_ang)) * 0.25 * _walk_blend)
-				target_h_rot = -0.04 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.85)
+				target_t_scale = Vector2(1.0 + cos(w_ang) * 0.006 * _walk_blend, 1.0 - cos(w_ang) * 0.005 * _walk_blend)
+				target_t_rot = sin(w_ang) * 0.012 * _walk_blend
+				target_h_pos = Vector2(26.8 * tlen, -49.5 - leg_lift - (nlen - 1.0) * 5.0 + absf(sin(w_ang)) * 0.18 * _walk_blend)
+				target_h_rot = -0.04 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.88)
 			"run", "zoomies", "chase_mouse":
 				var r_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
 				var stretch_f := sin(r_ang) * _walk_blend
-				target_t_scale = Vector2(1.0 + stretch_f * 0.056, 1.0 - stretch_f * 0.040)
-				target_t_rot = cos(r_ang) * 0.052 * _walk_blend
-				target_h_pos = Vector2(30.5 * tlen, -49.5 - leg_lift - (nlen - 1.0) * 4.5 + cos(r_ang) * 0.55 * _walk_blend)
-				target_h_rot = -0.03 - target_t_rot * 0.55
+				target_t_scale = Vector2(1.0 + stretch_f * 0.030, 1.0 - stretch_f * 0.022)
+				target_t_rot = cos(r_ang) * 0.036 * _walk_blend
+				target_h_pos = Vector2(28.8 * tlen, -48.5 - leg_lift - (nlen - 1.0) * 4.2 + cos(r_ang) * 0.40 * _walk_blend)
+				target_h_rot = -0.03 - target_t_rot * 0.62
 			"falling":
 				var j_vy := float(cat_snapshot.get("vy", 0.0))
 				var j_t := clampf(j_vy / 260.0, -1.0, 1.0)
@@ -1121,7 +1121,11 @@ func _update_spring_tail(dt: float) -> void:
 
 # --- Sprint 1 Fixed-Bone-Length IK & Native Skeleton2D Delegation (ZERO dead/duplicated IK code!) ---
 func _hip_pos_for(idx: int) -> Vector2:
-	return CatGaitController.hip_pos_for(idx, _body_profile)
+	var p := CatGaitController.hip_pos_for(idx, _body_profile)
+	if _torso_poly != null:
+		var pivot := Vector2(0.0, -34.0)
+		p = pivot + (p - pivot).rotated(_torso_poly.rotation * 0.65)
+	return p
 
 static func _solve_two_bone_ik(hip: Vector2, foot: Vector2, len1: float, len2: float, bend_dir: float) -> Vector2:
 	return CatGaitController.solve_two_bone_ik(hip, foot, len1, len2, bend_dir)
@@ -1280,9 +1284,9 @@ func _draw_neck_bridge(canvas: Node2D) -> void:
 	var nw_head := 11.2
 	match tp:
 		"walk":
-			torso_anchor = Vector2(21.5 * tlen, -43.5 - lift)
-			nw_torso = 12.6
-			nw_head = 10.6
+			torso_anchor = Vector2(20.0 * tlen, -44.5 - lift)
+			nw_torso = 13.4
+			nw_head = 11.4
 		"stretch":
 			torso_anchor = Vector2(16.0 * tlen, -24.0)
 			nw_torso = 11.5
@@ -1380,7 +1384,15 @@ func _draw_feline_leg(
 	show_beans: bool = false,
 	seamless_top: bool = true
 ) -> void:
-	CatLayerRenderer.draw_feline_leg(canvas, hip, knee, ankle, w_hip, w_ankle, fill_color, sock_color, outline, _coat_color("paw_pad_color", "#F8BBD0"), str(skin_dict.get("art_overlay", "")) == "cyber_egyptian", show_beans, seamless_top)
+	if canvas != _desk_node and _limb_blender != null:
+		var leg_idx := (3 if hip.x > 0.0 else 2) if seamless_top else (1 if hip.x > 4.0 else 0)
+		var blended := _limb_blender.blend_chain(leg_idx, CatLimbBlender.promote_3pt_to_4pt(hip, knee, ankle))
+		if leg_idx >= 0 and leg_idx < _debug_leg_chains.size():
+			_debug_leg_chains[leg_idx] = blended
+		hip = blended[0]
+		knee = blended[2]
+		ankle = blended[3]
+	CatLayerRenderer.draw_feline_leg(canvas, hip, knee, ankle, w_hip, w_ankle, fill_color, sock_color, outline, _coat_color("paw_pad_color", "#F8BBD0"), str(skin_dict.get("art_overlay", "")) == "cyber_egyptian", show_beans, seamless_top, skin_dict.get("coat", {}), not seamless_top)
 
 func _draw_tapered_segment(canvas: Node2D, a: Vector2, b: Vector2, ra: float, rb: float, col: Color, cap_a: bool, cap_b: bool) -> void:
 	CatLayerRenderer.draw_tapered_segment(canvas, a, b, ra, rb, col, cap_a, cap_b)
