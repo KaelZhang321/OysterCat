@@ -198,3 +198,21 @@ static func solve_climb_claw_chain(
 	var wrist := sub[2]
 	var claw := wrist + paw_vec
 	return [root, joint, wrist, claw]
+## Evaluates full IK quality diagnostics: bone length error, target error, reachability & anatomical bend validity.
+static func evaluate_chain_diagnostics(
+	chain: Array[Vector2],
+	foot_target: Vector2,
+	expected_lengths: Vector3,
+	is_hind: bool
+) -> Dictionary:
+	if chain.size() != 4:
+		return {"bone_length_error": 999.0, "target_error": 999.0, "reachable": false, "bend_valid": false}
+	var len_err := measure_chain_length_error(chain, expected_lengths)
+	var tgt_err := chain[3].distance_to(foot_target)
+	var bend_valid := (chain[2].x <= chain[1].x + 2.5) if is_hind else (chain[1].x <= chain[0].x + 2.5)
+	return {
+		"bone_length_error": len_err,
+		"target_error": tgt_err,
+		"reachable": tgt_err <= 1.5,
+		"bend_valid": bend_valid
+	}
