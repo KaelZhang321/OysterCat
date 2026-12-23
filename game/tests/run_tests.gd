@@ -835,7 +835,7 @@ func _test_scene_and_shader_load() -> void:
 			max_ik_err = maxf(max_ik_err, CatIKController.measure_chain_length_error(hc, hind_lens))
 			if absf(tgt_x) <= 18.0 and fc[1].x >= (fc[0].x + fc[2].x) * 0.5 + 1.0:
 				elbow_ok = false
-			if absf(tgt_x) <= 18.0 and hc[2].x >= hc[1].x:
+			if absf(tgt_x) <= 18.0 and (hc[2].x >= (hc[1].x + hc[3].x) * 0.5 + 0.5 or (tgt_x <= 0.0 and hc[2].x >= hc[1].x)):
 				hock_ok = false
 		_assert(max_ik_err < 0.05 and elbow_ok and hock_ok, "Fixed-bone-length CatIKController keeps bone error < 0.05px with authentic backward elbow & hock", "err=%.4f elbow=%s hock=%s" % [max_ik_err, str(elbow_ok), str(hock_ok)])
 

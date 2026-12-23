@@ -39,12 +39,12 @@ static func hip_pos_for(idx: int, body_profile: Dictionary) -> Vector2:
 	var llen: float = float(body_profile.get("leg_len", 1.0))
 	var wb: float = float(CatConfig.APPEARANCE["base_half_wheelbase"]) * tlen
 	var lift := (llen - 1.0) * 14.0
-	# Anatomically nested shoulder (scapula under front chest) & pelvis sockets with clean 5.7px 3/4 separation
+	# Anatomically nested shoulder & pelvis sockets with poised feline leg clearance & clean 3/4 depth separation
 	match idx:
-		0: return Vector2(-wb - 3.6 * tlen, -32.8 - lift) # Far Hind (LH)
-		1: return Vector2(wb - 1.2 * tlen, -32.2 - lift)  # Far Front (LF — nested naturally under chest!)
-		2: return Vector2(-wb + 0.6 * tlen, -31.2 - lift) # Near Hind (RH)
-		_: return Vector2(wb + 2.6 * tlen, -30.6 - lift)  # Near Front (RF — sleek feline shoulder!)
+		0: return Vector2(-wb - 3.4 * tlen, -34.2 - lift) # Far Hind (LH)
+		1: return Vector2(wb - 1.2 * tlen, -33.6 - lift)  # Far Front (LF — nested naturally under chest!)
+		2: return Vector2(-wb + 0.6 * tlen, -32.8 - lift) # Near Hind (RH)
+		_: return Vector2(wb + 2.4 * tlen, -32.2 - lift)  # Near Front (RF — sleek feline shoulder!)
 
 static func ground_y_for(idx: int) -> float:
 	return float(CatConfig.APPEARANCE["far_ground_y"]) if idx < 2 else float(CatConfig.APPEARANCE["near_ground_y"])
@@ -240,7 +240,7 @@ static func solve_hind_3seg_bio(
 	is_far: bool,
 	appearance: CatAppearanceConfig = null
 ) -> Array[Vector2]:
-	var lens := appearance.get_hind_lengths() if appearance != null else Vector3(10.4, 13.4, 12.2)
+	var lens := appearance.get_hind_lengths() if appearance != null else Vector3(10.2, 11.4, 10.6)
 	var reach := appearance.max_reach_ratio if appearance != null else 0.96
 	return CatIKController.solve_hind_3seg_fixed(hip, foot, lens, stance_s, swing_u, is_far, reach)
 
@@ -256,7 +256,7 @@ static func solve_front_3seg_bio(
 	_is_far: bool,
 	appearance: CatAppearanceConfig = null
 ) -> Array[Vector2]:
-	var lens := appearance.get_fore_lengths() if appearance != null else Vector3(14.2, 14.5, 4.4)
+	var lens := appearance.get_fore_lengths() if appearance != null else Vector3(13.6, 13.8, 3.8)
 	var reach := appearance.max_reach_ratio if appearance != null else 0.96
 	return CatIKController.solve_front_3seg_fixed(shoulder, foot, lens, stance_s, swing_u, reach)
 
@@ -310,28 +310,29 @@ func step_tail_chase(dt: float, head_pos: Vector2, actual_tail_tip: Vector2) -> 
 	else:
 		tail_chase_phase = "release"
 
+	# Keep playful tail target cleanly reachable & visible (never forcing front arm backwards through belly!)
 	tail_chase_target = Vector2(
-		clampf(actual_tail_tip.x, -26.0, 4.0),
-		clampf(actual_tail_tip.y, -48.0, -14.0)
+		clampf(actual_tail_tip.x, -16.0, 22.0),
+		clampf(actual_tail_tip.y, -46.0, -14.0)
 	)
 
 	var track_k := 1.0 - exp(-dt * 5.2)
 	var to_tail := tail_chase_target - head_pos
-	var desired_ang := clampf(atan2(to_tail.y, absf(to_tail.x) + 12.0) * 0.35 - 0.22, -0.45, 0.25)
+	var desired_ang := clampf(atan2(to_tail.y, absf(to_tail.x) + 18.0) * 0.28 - 0.14, -0.34, 0.20)
 	tail_chase_head_angle = lerpf(tail_chase_head_angle, desired_ang, track_k)
 
-	var desired_paw := Vector2(10.0, -4.0)
+	var desired_paw := Vector2(14.0, -4.0)
 	match tail_chase_phase:
 		"notice":
-			desired_paw = Vector2(10.0, -6.0)
+			desired_paw = Vector2(15.0, -4.0)
 		"track":
-			desired_paw = Vector2(4.0, -18.0)
+			desired_paw = Vector2(18.0, -14.0)
 		"reach":
-			desired_paw = tail_chase_target.lerp(Vector2(-8.0, -30.0), 0.15)
+			desired_paw = Vector2(clampf(tail_chase_target.x + 8.0, 8.0, 24.0), clampf(tail_chase_target.y + 4.0, -34.0, -12.0))
 		"catch":
-			desired_paw = tail_chase_target
+			desired_paw = Vector2(clampf(tail_chase_target.x + 4.0, 6.0, 22.0), clampf(tail_chase_target.y, -32.0, -10.0))
 		"release":
-			desired_paw = Vector2(8.0, -10.0)
+			desired_paw = Vector2(16.0, -6.0)
 	tail_chase_paw_pos = tail_chase_paw_pos.lerp(desired_paw, 1.0 - exp(-dt * 6.8))
 	return {
 		"phase": tail_chase_phase,

@@ -46,11 +46,11 @@ func step(
 
 	var tlen_t: float = float(body_profile.get("torso_len", 1.0))
 	var llen_t: float = float(body_profile.get("leg_len", 1.0))
-	var anchor := Vector2(-21.0, -15.0)
+	var anchor := Vector2(-19.5, -9.0)
 	match torso_pose:
-		"walk": anchor = Vector2(-33.0 * tlen_t, -43.5 - (llen_t - 1.0) * 14.0)
+		"walk": anchor = Vector2(-33.0 * tlen_t, -45.5 - (llen_t - 1.0) * 14.0)
 		"sun_sprawl": anchor = Vector2(-31.0, -10.0)
-		"chase_tail_c": anchor = Vector2(-24.0, -28.0)
+		"chase_tail_c": anchor = Vector2(-24.0, -29.0)
 		"climb_vertical": anchor = Vector2(-11.0, -14.0)
 		"belly_up": anchor = Vector2(-29.0, -10.0)
 		"eat_lean": anchor = Vector2(-26.0, -22.0)
@@ -85,15 +85,27 @@ func step(
 		elif torso_pose == "sun_sprawl":
 			seg = Vector2(-5.8, -0.8 + sin(time_sec * 1.3 - frac * 2.2) * 1.8 * frac)
 		elif torso_pose == "chase_tail_c":
-			var loop_a := time_sec * 3.4 - frac * 1.3
-			seg = Vector2(cos(loop_a) * 4.0 + 1.4, -5.2 + sin(loop_a) * 3.2)
+			# Playful high visible S-arc arching cleanly out behind & above the rump (never buried behind torso!)
+			var wag_c := sin(time_sec * 4.2 - frac * 1.9) * 3.2
+			if frac < 0.45:
+				seg = Vector2(-4.2, -5.6 + wag_c * 0.25)
+			else:
+				seg = Vector2(3.6 + wag_c * 0.45, -2.4 + frac * 4.2)
 		elif torso_pose == "belly_up":
 			seg = Vector2(-5.5, -2.0 + sin(time_sec * (5.6 if is_lashing else 2.0) - frac * 1.8) * (4.0 if is_lashing else 2.2))
 		elif is_tucked:
 			seg = Vector2(-2.5 + frac * 4.5, 4.6 - frac * 2.2)
 		elif is_lashing:
 			seg = Vector2(-5.8, -2.2 + sin(time_sec * 6.0 - frac * 1.7) * 4.4 * frac)
-		elif torso_pose == "sit" or torso_pose == "upright_scratch":
+		elif torso_pose == "sit":
+			# Serene low-sweeping S-curve hugging the floor with a graceful upturned curling tip (goodbye stiff diagonal stick!)
+			if frac < 0.45:
+				seg = Vector2(-5.8, 1.4)
+			elif frac < 0.78:
+				seg = Vector2(-4.8, -2.2)
+			else:
+				seg = Vector2(-1.6, -5.6)
+		elif torso_pose == "upright_scratch":
 			seg = Vector2(-5.5 * (1.0 - frac * 0.55), -5.0 + frac * 1.0)
 		elif torso_pose == "sleep":
 			seg = Vector2(7.0 * (1.0 - frac * 0.45), 1.2 - frac * 3.5)

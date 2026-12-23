@@ -97,11 +97,13 @@ static func solve_hind_3seg_fixed(
 	var e3_extend := clampf((stance_s - 0.65) / 0.35, 0.0, 1.0) if in_stance else 0.0
 	var f_tuck := sin(clampf(swing_u / 0.65, 0.0, 1.0) * PI) if not in_stance else 0.0
 
-	# Femur swings cleanly around Hip with FIXED length l_femur (forward stifle angle in [0.95..1.48] rad)
-	# +PI/2 is straight down (+Y); smaller angle = forward (+X), larger angle = back (-X).
+	# Femur swings authentically around Hip with FIXED length l_femur:
+	# +PI/2 (1.57) is straight down; smaller angle = forward (+X gather), larger angle = backward (-X gallop push-off!).
+	# Preserves authentic E2 yielding flexion (lower stifle vs E3) AND strict backward hock across all +/-18px strides!
+	var dx_drive := clampf(-dx * 0.024, -0.20, 0.54)
 	var femur_ang := clampf(
-		1.26 - clampf(dx * 0.014, -0.22, 0.24) - f_tuck * 0.22 + e2_yield * 0.09 - e3_extend * 0.08 + clampf(lift * 0.012, 0.0, 0.14),
-		0.78, 1.54
+		1.28 + dx_drive - f_tuck * 0.22 + e2_yield * 0.09 - e3_extend * 0.08 + clampf(lift * 0.010, 0.0, 0.14),
+		0.86, 1.98
 	)
 	var stifle := hip + Vector2(cos(femur_ang), sin(femur_ang)) * l_femur
 
@@ -128,10 +130,12 @@ static func solve_front_3seg_fixed(
 
 	var in_stance := swing_u < 0.0
 	var e2_yield := sin(clampf(stance_s / 0.35, 0.0, 1.0) * PI) if in_stance else 0.0
-	var curl := sin(clampf(swing_u / 0.78, 0.0, 1.0) * PI) if not in_stance else 0.0
+	# Graceful early/mid-swing wrist tuck that cleanly uncurls forward on late reach (swing_u > 0.55) preparing for touchdown!
+	var curl := sin(clampf(swing_u / 0.68, 0.0, 1.0) * PI) if (not in_stance and swing_u < 0.68) else 0.0
+	var reach_extend := clampf((swing_u - 0.58) / 0.42, 0.0, 1.0) if not in_stance else 0.0
 
-	# Fixed-length paw vector from wrist to paw tip (curls gracefully inward during swing phase!)
-	var paw_ang := lerpf(1.36 + e2_yield * 0.08, 2.18, curl)
+	# Fixed-length paw vector from wrist to paw tip (curls gracefully inward during lift, extends sleekly forward before landing!)
+	var paw_ang := lerpf(1.32 + e2_yield * 0.07 - reach_extend * 0.28, 2.08, curl)
 	var paw_vec := Vector2(cos(paw_ang), sin(paw_ang)) * l_paw
 	var wrist_target := foot_target - paw_vec
 

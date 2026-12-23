@@ -227,15 +227,15 @@ func evaluate(
 				out["stage"] = "lie_down"
 				out["eye_open_mult"] = lerpf(0.85, 0.30, sm)
 				out["t_scale"] = Vector2(1.0 + breath, 1.0 - breath * 0.5)
-				out["h_pos"] = Vector2(lerpf(16.0, 17.5, sm), lerpf(-38.0, -29.0, sm))
+				out["h_pos"] = Vector2(lerpf(14.5, 16.0, sm), lerpf(-33.0, -24.0, sm))
 				out["h_rot"] = lerpf(0.04, 0.12, sm)
 			elif pose_elapsed < 1.35:
 				var u := clampf((pose_elapsed - 0.65) / 0.70, 0.0, 1.0)
 				var sm := u * u * (3.0 - 2.0 * u)
 				out["stage"] = "curl_up"
 				out["eye_open_mult"] = lerpf(0.30, 0.0, sm)
-				out["t_scale"] = Vector2(1.02 + breath * 1.4, 1.0 - breath * 0.8)
-				out["h_pos"] = Vector2(lerpf(17.5, 14.0, sm), lerpf(-29.0, -18.0, sm))
+				out["t_scale"] = Vector2(1.01 + breath * 1.1, 1.0 - breath * 0.6)
+				out["h_pos"] = Vector2(lerpf(16.0, 14.5, sm), lerpf(-24.0, -15.2, sm))
 				out["h_rot"] = lerpf(0.12, 0.16, sm)
 			elif state_remaining >= 0.0 and state_remaining < 0.85 and pose_elapsed > 2.0:
 				var u := clampf(1.0 - (state_remaining / 0.85), 0.0, 1.0)
@@ -243,13 +243,13 @@ func evaluate(
 				out["stage"] = "wake_up"
 				out["eye_open_mult"] = lerpf(0.0, 0.75, sm)
 				out["t_scale"] = Vector2(1.01 + breath, 1.0 - breath * 0.4)
-				out["h_pos"] = Vector2(lerpf(14.0, 17.5, sm), lerpf(-18.0, -34.0, sm))
+				out["h_pos"] = Vector2(lerpf(14.5, 15.5, sm), lerpf(-15.2, -31.0, sm))
 				out["h_rot"] = lerpf(0.16, 0.02, sm)
 			else:
 				out["stage"] = "deep_sleep"
 				out["eye_open_mult"] = 0.0
-				out["t_scale"] = Vector2(1.02 + breath * 1.45, 1.0 - breath * 0.85)
-				out["h_pos"] = Vector2(14.0, -18.0 + sin(time_sec * 1.75) * 0.45)
+				out["t_scale"] = Vector2(1.01 + breath * 1.15, 1.0 - breath * 0.65)
+				out["h_pos"] = Vector2(14.5, -15.2 + sin(time_sec * 1.75) * 0.40)
 				out["h_rot"] = 0.16
 				out["sleep_paw_twitch"] = _sleep_paw_twitch
 				out["sleep_ear_twitch"] = _sleep_ear_twitch
