@@ -41,10 +41,10 @@ static func hip_pos_for(idx: int, body_profile: Dictionary) -> Vector2:
 	var lift := (llen - 1.0) * 14.0
 	# Anatomically nested shoulder (scapula under front chest) & pelvis sockets with clean 5.7px 3/4 separation
 	match idx:
-		0: return Vector2(-wb - 5.2 * tlen, -34.0 - lift) # Far Hind (LH)
-		1: return Vector2(wb - 3.2 * tlen, -35.0 - lift)  # Far Front (LF — under front chest, never belly!)
-		2: return Vector2(-wb + 0.5 * tlen, -32.2 - lift) # Near Hind (RH)
-		_: return Vector2(wb + 2.5 * tlen, -33.2 - lift)  # Near Front (RF — sleek feline shoulder!)
+		0: return Vector2(-wb - 3.6 * tlen, -32.8 - lift) # Far Hind (LH)
+		1: return Vector2(wb - 1.2 * tlen, -32.2 - lift)  # Far Front (LF — nested naturally under chest!)
+		2: return Vector2(-wb + 0.6 * tlen, -31.2 - lift) # Near Hind (RH)
+		_: return Vector2(wb + 2.6 * tlen, -30.6 - lift)  # Near Front (RF — sleek feline shoulder!)
 
 static func ground_y_for(idx: int) -> float:
 	return float(CatConfig.APPEARANCE["far_ground_y"]) if idx < 2 else float(CatConfig.APPEARANCE["near_ground_y"])
