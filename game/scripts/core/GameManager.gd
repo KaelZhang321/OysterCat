@@ -395,6 +395,9 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 	cat["pet_arousal"] = maxf(0.0, float(cat.get("pet_arousal", 0.0)) - 0.08 * dt)
 	cat["sleep_ear_nudge"] = maxf(0.0, float(cat.get("sleep_ear_nudge", 0.0)) - 2.8 * dt)
 	var in_sun := (sunspot_x > 60.0 and absf(float(cat["x"]) - sunspot_x) < 95.0 and float(cat.get("y", 0.0)) < 10.0)
+	# Module 4: Ambient brightness (daylight curve + direct sunspot boost) feeds vertical-slit <-> round pupil scaling!
+	var day_bright := 0.86 if (hour >= 10 and hour <= 16) else (0.58 if (hour >= 7 and hour <= 19) else 0.22)
+	cat["ambient_brightness"] = 0.96 if in_sun else day_bright
 	CatEmotionController.update_emotions(cat, dt, hour, in_sun)
 
 	# Automated care facilities
@@ -483,6 +486,7 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 					cat["state_timer"] = 2.0
 			if impact_vy > 110.0:
 				cat_vfx_requested.emit(str(cat["id"]), "dust")
+			cat["landing_impact_vy"] = impact_vy
 			cat_landed_impact.emit(str(cat["id"]), impact_vy)
 		return
 
@@ -616,6 +620,7 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 		# Any non-perch state currently above the floor MUST obey real gravity (ZERO floating descent!)
 		var air_res := CatPhysicsSolver.step_airborne(cat, dt, world_width, active_physics_surfaces, true)
 		if bool(air_res["landed"]):
+			cat["landing_impact_vy"] = float(air_res["impact_vy"])
 			cat_landed_impact.emit(str(cat["id"]), float(air_res["impact_vy"]))
 			if float(air_res["impact_vy"]) > 110.0:
 				cat_vfx_requested.emit(str(cat["id"]), "dust")

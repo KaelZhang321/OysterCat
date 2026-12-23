@@ -1291,6 +1291,97 @@ func _test_scene_and_shader_load() -> void:
 				crouch_ok = false
 		_assert(landing_hrot > takeoff_hrot + 0.08 and takeoff_rot < 0.0 and crouch_ok, "Motion Polish: ballistic jump transitions takeoff->landing posture & crouched poses blend coat-patterned 4-pt limbs cleanly", "takeoff_hr=%.2f land_hr=%.2f" % [takeoff_hrot, landing_hrot])
 
+		# Verify PR #2 Sync + Next-Phase Modules 1-5 (2.5D 5-View, Bone Skinning + Scapula + Landing, Action Micro-Rhythm, Facial Slit/Lids, Habit Memory + Unilateral Radar Ears)
+		# 1) PR #2 SimulationClock float virtual time precision (zero sub-second quantization drift)
+		var clk_f := SimulationClock.new()
+		clk_f.enable_virtual(1766400000)
+		for _ci in range(8):
+			clk_f.advance(0.25)
+		_assert(clk_f.now_unix() == 1766400002 and is_equal_approx(clk_f.now_unix_float(), 1766400002.0), "PR #2 Sync: SimulationClock accumulates fractional seconds without quantization drift")
+
+		# 2) PR #2 CatFootPlacement observable 3-frame micro-replant telemetry on reach exceed
+		var fp_rp := CatFootPlacement.new()
+		fp_rp.evaluate_locked_foot(3, {"pos": Vector2(18.0, -2.0), "is_stance": true, "swing_u": -1.0}, Vector2(18.0, -31.0), 300.0, 1.0, 1.0, 60.0, 1.0, 22.0)
+		var ev_rp := fp_rp.evaluate_locked_foot(3, {"pos": Vector2(18.0, -2.0), "is_stance": true, "swing_u": -1.0}, Vector2(18.0, -31.0), 340.0, 1.0, 1.0, 60.0, 1.0, 22.0)
+		_assert(not bool(ev_rp["reachable"]) and bool(ev_rp["needs_replant"]) and str(ev_rp["replant_reason"]) == "reach_exceeded" and fp_rp.last_replant_count >= 1, "PR #2 Sync: CatFootPlacement exposes observable replant telemetry on reach exceed")
+
+		# 3) Module 1: True 2.5D Five-Viewpoint Morphing, Cylindrical UV Scroll & Dynamic Limb Z-Order Swap
+		var trn_m1 := CatTurnController.new()
+		trn_m1.reset(true)
+		var seen_views := {}
+		var saw_z_swap := false
+		var max_uv_scroll := 0.0
+		for _m1i in range(24):
+			var tf_m1 := trn_m1.step(0.02, false, 0.42)
+			var vs_m1 := CatViewMorpher.evaluate(tf_m1, Vector2.ZERO, "walk", "walk")
+			seen_views[str(vs_m1["view_name"])] = true
+			if bool(vs_m1["limb_z_swapped"]):
+				saw_z_swap = true
+			max_uv_scroll = maxf(max_uv_scroll, absf(float(vs_m1["uv_yaw_scroll"])))
+		var vs_back := CatViewMorpher.evaluate({"is_turning": false, "front_view_mix": 0.0, "yaw_signed": 0.0, "limb_z_swapped": false}, Vector2.ZERO, "sit", "perch_window")
+		var morphed_m1 := CatViewMorpher.apply_view_morph_to_polygon(rig._torso_base_poly, {"front_mix": 0.85, "back_mix": 0.0, "flank_compress": 0.78, "chest_round_boost": 0.24}, "walk")
+		_assert(seen_views.has("SideView") and seen_views.has("FrontThreeQuarter") and seen_views.has("FrontView") and str(vs_back["view_name"]) == "BackThreeQuarter" and saw_z_swap and max_uv_scroll > 0.10 and morphed_m1.size() == rig._torso_base_poly.size(), "Module 1: CatViewMorpher spans 5 viewpoints with cylindrical UV scroll, limb Z-swap & intact polygon topology")
+
+		# 4) Module 2: Native Polygon2D 4-Bone Normalized Skinning Weights, Scapula Slide & Landing Compression
+		var skin_m2: CatBodySkinMesh = rig._body_skin_mesh
+		var scap_peak := 0.0
+		for sp_i in range(20):
+			scap_peak = maxf(scap_peak, CatBodySkinMesh.compute_scapula_lift(float(sp_i) / 20.0, 1.0, false))
+		var skin_test := CatBodySkinMesh.new()
+		skin_test.trigger_landing_impact(300.0)
+		skin_test.step_dynamics(0.04)
+		var peak_comp := skin_test.landing_compression
+		for _ld in range(30):
+			skin_test.step_dynamics(0.03)
+		var settled_comp := absf(skin_test.landing_compression)
+		_assert(skin_m2.bound_bone_count == 4 and skin_m2.last_max_weight_err < 0.001 and scap_peak > 1.4 and peak_comp > 0.35 and settled_comp < 0.08, "Module 2: Native 4-bone Polygon2D skinning (err<0.001), alternating Scapula glide & critically-damped landing compression")
+
+		# 5) Module 3: 5-Stage Jump Anticipation->Launch->Apex->Absorb->Settle + Start/Brake Lean + Miss Cover-Up
+		var dyn_m3 := CatActionDynamics.new()
+		var st_crouch := str(dyn_m3.step(0.03, "pounce_prep", false, 0.0, 0.0, {"jump_crouch_timer": 0.08})["jump_stage"])
+		var st_launch := str(dyn_m3.step(0.03, "falling", true, 90.0, 240.0, {})["jump_stage"])
+		var st_apex := str(dyn_m3.step(0.03, "falling", true, 90.0, 12.0, {})["jump_stage"])
+		var st_absorb := str(dyn_m3.step(0.03, "falling", true, 90.0, -210.0, {})["jump_stage"])
+		var f_land := dyn_m3.step(0.03, "idle", false, 0.0, 0.0, {"landing_impact_vy": 230.0})
+		var dyn_loco := CatActionDynamics.new()
+		dyn_loco.step(0.03, "idle", false, 0.0, 0.0, {})
+		var f_start := dyn_loco.step(0.03, "walk", false, 45.0, 0.0, {})
+		dyn_loco.step(0.03, "run", false, 160.0, 0.0, {})
+		var f_brake := dyn_loco.step(0.03, "walk", false, 40.0, 0.0, {})
+		var cover_seen := false
+		for _mi in range(25):
+			if bool(dyn_loco.step(0.04, "miss_embarrassed", false, 0.0, 0.0, {})["miss_cover_lick"]):
+				cover_seen = true
+		_assert(st_crouch == "crouch_anticipate" and st_launch == "launch" and st_apex == "apex" and st_absorb == "absorb_prepare" and bool(f_land["just_landed"]) and str(f_land["jump_stage"]) == "settle" and float(f_start["start_lean"]) > 0.5 and float(f_brake["brake_lean"]) > 0.5 and bool(f_brake["trigger_brake_tail"]) and cover_seen, "Module 3: CatActionDynamics drives 5-stage jump rhythm, walk start/brake inertia & embarrassed miss paw-lick")
+
+		# 6) Module 4: Anatomical Facial Micro-Layer (Vertical Slit vs Round Pupil, Independent Upper/Lower Lids, Progressive Yawn)
+		var fl_sun := CatFacialLayer.new()
+		var fl_hunt := CatFacialLayer.new()
+		var fl_happy := CatFacialLayer.new()
+		var fl_yawn := CatFacialLayer.new()
+		for _fi in range(18):
+			fl_sun.step(0.05, "sun_sprawl", false, false, false, {"arousal": 0.18, "pupil_dilation": 0.80}, 0.95, 0.01)
+			fl_hunt.step(0.05, "stalk_mouse", false, false, false, {"arousal": 0.90, "pupil_dilation": 1.18}, 0.20, 0.01)
+			fl_happy.step(0.05, "head_pat", false, false, false, {"arousal": 0.45, "pupil_dilation": 1.00}, 0.50, 0.01)
+			fl_yawn.step(0.04, "yawn", false, false, false, {"arousal": 0.25, "pupil_dilation": 0.85}, 0.50, 0.01)
+		_assert(fl_sun.pupil_slit_ratio < 0.52 and fl_hunt.pupil_slit_ratio > 0.88 and fl_happy.lower_lid > 0.55 and fl_sun.upper_lid > 0.50 and fl_yawn.jaw_open > 0.45 and fl_yawn.tongue_curl > 0.25, "Module 4: CatFacialLayer drives sunlit vertical slit vs hunting dilated pupil, Duchenne lower lid & progressive yawn", "sun_slit=%.2f hunt=%.2f lo_lid=%.2f" % [fl_sun.pupil_slit_ratio, fl_hunt.pupil_slit_ratio, fl_happy.lower_lid])
+
+		# 7) Module 5: Spatial Habit Memory, Multi-Step Ritual Queue, Two-Sided Grooming & Unilateral Radar Ears
+		var mem_cat := {"x": 420.0, "y": 0.0, "state": "sleep", "needs": {"mood": 88.0, "energy": 60.0, "hunger": 80.0, "hygiene": 80.0}}
+		CatHabitMemory.record_comfort_spot(mem_cat, 420.0, 1440.0, "sleep", 1.8)
+		CatHabitMemory.record_comfort_spot(mem_cat, 435.0, 1440.0, "sun_sprawl", 2.0)
+		var fav_spot := CatHabitMemory.get_favorite_spot(mem_cat, 1440.0)
+		CatHabitMemory.enqueue_sunlight_nap_ritual(mem_cat, 680.0)
+		var r_s1 := str(CatHabitMemory.pop_next_ritual_step(mem_cat).get("state", ""))
+		var r_s2 := str(CatHabitMemory.pop_next_ritual_step(mem_cat).get("state", ""))
+		var r_s3 := str(CatHabitMemory.pop_next_ritual_step(mem_cat).get("state", ""))
+		var groom_sides := {}
+		var pc_m5 := CatPoseController.new()
+		for g_t: float in [0.8, 3.6, 6.4]:
+			groom_sides[str(pc_m5.evaluate(0.05, g_t, "face_wash", g_t, 8.0, 0.01, bp_s2)["groom_side"])] = true
+		var rad_left := CatHabitMemory.evaluate_unilateral_radar_ears(Vector2(200.0, 700.0), Vector2(360.0, 700.0), 0.05, Vector2(380.0, 720.0), 1.0, 0.0, 0.0)
+		_assert(not fav_spot.is_empty() and absf(float(fav_spot["x"]) - 427.5) < 25.0 and r_s1 == "knead" and r_s2 == "sun_sprawl" and r_s3 == "sleep" and groom_sides.has("near") and groom_sides.has("far") and groom_sides.has("chest") and rad_left.x < -24.0 and absf(rad_left.y) < 1.0, "Module 5: Habit Memory recalls favorite throne, executes Knead->Sprawl->Sleep ritual, 3-cycle 2-sided groom & unilateral radar ear", "rad_l=%.1f rad_r=%.1f" % [rad_left.x, rad_left.y])
+
 		inst._dashboard.open_centered(Vector2(1440, 820))
 		inst._dashboard._process(0.016)
 		inst._dashboard.close_panel()

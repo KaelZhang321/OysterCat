@@ -102,6 +102,11 @@ static func choose_next_behavior(
 	var st := str(cat.get("state", "idle"))
 	record_recent_state(cat, st)
 
+	# Module 5: Record restful/happy spots into persistent Spatial Habit Memory!
+	if st in ["sleep", "sun_sprawl", "loaf", "belly_bask", "perch_window", "perch_high"]:
+		var mood_bonus := clampf(float(cat.get("needs", {}).get("mood", 70.0)) / 50.0, 0.6, 2.0)
+		CatHabitMemory.record_comfort_spot(cat, float(cat.get("x", 240.0)), world_width, st, mood_bonus)
+
 	# 1. Finishing elevated perch -> safe ballistic hop-off
 	if st in ["perch_window", "perch_high", "ride_vacuum"] and float(cat.get("y", 0.0)) > 12.0:
 		return {
@@ -111,6 +116,19 @@ static func choose_next_behavior(
 			"vx": 115.0 if bool(cat.get("facing_right", true)) else -115.0,
 			"bubble": "纵身一跃~"
 		}
+
+	# 1.5 Module 5: Continue multi-step feline ritual chain if active (e.g. Sunspot -> Knead -> Sprawl -> Sleep!)
+	var next_ritual := CatHabitMemory.pop_next_ritual_step(cat)
+	if not next_ritual.is_empty():
+		return validate_preconditions(cat, {
+			"kind": "ritual",
+			"state": str(next_ritual.get("state", "sleep")),
+			"duration": float(next_ritual.get("duration", 5.0)),
+			"target_x": float(next_ritual.get("target_x", cat.get("x", 240.0))),
+			"target_y": 0.0,
+			"furniture_id": "",
+			"bubble": str(next_ritual.get("bubble", ""))
+		}, world_width)
 
 	# 2. Ethological Markov Chains (Stanton 2015)
 	if st in ["sleep", "sun_sprawl", "loaf"] and rng.randf() < 0.60:
@@ -129,7 +147,7 @@ static func choose_next_behavior(
 		return validate_preconditions(cat, {
 			"kind": "markov",
 			"state": "face_wash",
-			"duration": 4.6,
+			"duration": 5.6, # Full 2-sided left+right cheek wash cycle!
 			"target_x": float(cat["x"]),
 			"target_y": 0.0,
 			"furniture_id": "",
@@ -148,5 +166,21 @@ static func choose_next_behavior(
 		allow_window_perching,
 		sunspot_x
 	)
+	var chosen_st := str(dec.get("state", "idle"))
+	# Module 5: Sunlight Nap Ritual Chain — approaching sunspot queues Knead -> Sprawl -> Sleep!
+	if chosen_st == "sun_sprawl" and sunspot_x > 0.0 and rng.randf() < 0.55:
+		dec["state"] = "knead"
+		dec["duration"] = 3.2
+		dec["target_x"] = sunspot_x
+		dec["bubble"] = "先踩奶铺床再晒太阳~"
+		cat["ritual_queue"] = [
+			{"state": "sun_sprawl", "duration": 9.0, "target_x": sunspot_x, "bubble": "暖洋洋摊平晒太阳~"},
+			{"state": "sleep", "duration": 12.0, "target_x": sunspot_x, "bubble": "zzZ..."}
+		]
+	# Module 5: Spatial Habit Memory Bias — restful states drift toward remembered favorite throne!
+	elif chosen_st in ["sleep", "loaf", "belly_bask"] and allow_free_roam:
+		var fav := CatHabitMemory.get_favorite_spot(cat, world_width)
+		if not fav.is_empty() and rng.randf() < 0.62:
+			dec["target_x"] = float(fav["x"])
 	dec["kind"] = "utility"
 	return validate_preconditions(cat, dec, world_width)

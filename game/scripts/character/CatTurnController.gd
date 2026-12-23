@@ -22,6 +22,9 @@ var visual_width: float = 1.0
 var front_step_lift: float = 0.0
 var hind_step_lift: float = 0.0
 var chest_yaw_offset: float = 0.0
+var front_view_mix: float = 0.0
+var yaw_signed: float = 0.0
+var limb_z_swapped: bool = false
 
 func reset(facing_right: bool) -> void:
 	desired_right = facing_right
@@ -34,6 +37,9 @@ func reset(facing_right: bool) -> void:
 	front_step_lift = 0.0
 	hind_step_lift = 0.0
 	chest_yaw_offset = 0.0
+	front_view_mix = 0.0
+	yaw_signed = 0.0
+	limb_z_swapped = false
 
 ## Steps turnaround state machine; returns Dictionary with facing_scale, stage, lifts & midpoint_flipped flag.
 func step(dt: float, target_facing_right: bool, custom_duration: float = 0.42) -> Dictionary:
@@ -57,6 +63,9 @@ func step(dt: float, target_facing_right: bool, custom_duration: float = 0.42) -
 	front_step_lift = 0.0
 	hind_step_lift = 0.0
 	chest_yaw_offset = 0.0
+	front_view_mix = 0.0
+	yaw_signed = 0.0
+	limb_z_swapped = false
 
 	if turn_timer > 0.0:
 		turn_timer = maxf(0.0, turn_timer - dt)
@@ -65,6 +74,8 @@ func step(dt: float, target_facing_right: bool, custom_duration: float = 0.42) -
 			var lu := u / 0.24
 			current_stage = "look_target"
 			head_lead_25d = -sin(lu * PI * 0.5) * 0.72
+			front_view_mix = sin(lu * PI * 0.5) * 0.36
+			yaw_signed = -front_view_mix
 			visual_width = lerpf(1.0, 0.96, lu)
 		elif u < 0.46:
 			var fu := (u - 0.24) / 0.22
@@ -72,7 +83,10 @@ func step(dt: float, target_facing_right: bool, custom_duration: float = 0.42) -
 			head_lead_25d = lerpf(-0.72, -0.96, fu)
 			front_step_lift = sin(fu * PI) * 5.2
 			chest_yaw_offset = -sin(fu * PI * 0.5) * 4.5
-			# Smoothly enter 3/4 Front perspective without ever flattening below 0.90!
+			front_view_mix = lerpf(0.36, 0.96, fu)
+			yaw_signed = -front_view_mix
+			limb_z_swapped = fu > 0.72
+			# Smoothly enter 3/4 Front -> FrontView perspective without ever flattening below 0.90!
 			visual_width = lerpf(0.96, 0.90, fu)
 		elif not switched:
 			switched = true
@@ -80,6 +94,9 @@ func step(dt: float, target_facing_right: bool, custom_duration: float = 0.42) -
 			visual_facing_sign = 1.0 if desired_right else -1.0
 			current_stage = "hind_step"
 			head_lead_25d = 0.65
+			front_view_mix = 1.0
+			yaw_signed = 1.0
+			limb_z_swapped = true
 			visual_width = 0.90
 		elif u < 0.78:
 			var hu := (u - 0.46) / 0.32
@@ -87,11 +104,16 @@ func step(dt: float, target_facing_right: bool, custom_duration: float = 0.42) -
 			head_lead_25d = lerpf(0.65, 0.22, hu)
 			hind_step_lift = sin(hu * PI) * 4.6
 			chest_yaw_offset = cos(hu * PI * 0.5) * 3.8
+			front_view_mix = lerpf(0.96, 0.26, hu)
+			yaw_signed = front_view_mix
+			limb_z_swapped = hu < 0.28
 			visual_width = lerpf(0.90, 0.97, hu)
 		else:
 			var tu := (u - 0.78) / 0.22
 			current_stage = "tail_follow"
 			head_lead_25d = lerpf(0.22, 0.0, tu)
+			front_view_mix = lerpf(0.26, 0.0, tu)
+			yaw_signed = front_view_mix
 			visual_width = lerpf(0.97, 1.0, tu)
 	else:
 		visual_facing_sign = 1.0 if desired_right else -1.0
@@ -107,6 +129,9 @@ func step(dt: float, target_facing_right: bool, custom_duration: float = 0.42) -
 		"front_step_lift": front_step_lift,
 		"hind_step_lift": hind_step_lift,
 		"chest_yaw_offset": chest_yaw_offset,
+		"front_view_mix": front_view_mix,
+		"yaw_signed": yaw_signed,
+		"limb_z_swapped": limb_z_swapped,
 		"started_turn": started_turn,
 		"midpoint_flipped": midpoint_flipped,
 		"is_turning": turn_timer > 0.0

@@ -63,6 +63,7 @@ func evaluate(
 		"wash_paw_pos": Vector2(7.0, -2.0),
 		"wash_elbow_pos": Vector2(7.0, -15.0),
 		"wash_licking": false,
+		"groom_side": "near", # Module 5: alternates "near" -> "far" -> "chest" across grooming cycles!
 		"stretch_fore_ext": 0.0,
 		"stretch_hind_ext": 0.0,
 		"stretch_yawn": false,
@@ -108,13 +109,17 @@ func evaluate(
 
 		"face_wash", "groom":
 			out["handled"] = true
+			var cyc_idx := int(floor(pose_elapsed / 2.80)) % 3
+			var g_side := "near" if cyc_idx == 0 else ("far" if cyc_idx == 1 else "chest")
+			out["groom_side"] = g_side
 			var cyc := fmod(pose_elapsed, 2.80)
+			var side_sign := -1.0 if g_side == "far" else 1.0
 			if cyc < 0.35:
 				var u := cyc / 0.35
 				var sm := u * u * (3.0 - 2.0 * u)
 				out["stage"] = "raise_paw"
 				out["h_pos"] = Vector2(lerpf(3.5, 7.5, sm), lerpf(-61.0, -58.0, sm))
-				out["h_rot"] = lerpf(0.0, 0.14, sm)
+				out["h_rot"] = lerpf(0.0, 0.14 * side_sign, sm)
 				out["wash_elbow_pos"] = Vector2(lerpf(7.0, 17.5, sm), lerpf(-15.0, -39.0, sm))
 				out["wash_paw_pos"] = Vector2(lerpf(7.0, 13.5, sm), lerpf(-2.0, -49.0, sm))
 			elif cyc < 0.95:
@@ -122,24 +127,38 @@ func evaluate(
 				var lick_bob := sin(u * PI * 3.0)
 				out["stage"] = "lick_paw"
 				out["wash_licking"] = lick_bob > 0.0
-				out["h_pos"] = Vector2(8.5 + lick_bob * 1.0, -56.5 + absf(lick_bob) * 1.8)
-				out["h_rot"] = 0.24 + lick_bob * 0.08
-				out["wash_elbow_pos"] = Vector2(18.0, -40.0 + lick_bob * 1.2)
-				out["wash_paw_pos"] = Vector2(14.0, -49.5 + lick_bob * 1.5)
+				if g_side == "chest":
+					# Low head dip grooming plush chest bib!
+					out["h_pos"] = Vector2(6.5, -51.5 + absf(lick_bob) * 2.4)
+					out["h_rot"] = 0.42 + lick_bob * 0.10
+					out["wash_elbow_pos"] = Vector2(7.0, -15.0)
+					out["wash_paw_pos"] = Vector2(7.0, -2.0)
+				else:
+					out["h_pos"] = Vector2(8.5 + lick_bob * 1.0, -56.5 + absf(lick_bob) * 1.8)
+					out["h_rot"] = 0.24 * side_sign + lick_bob * 0.08
+					out["wash_elbow_pos"] = Vector2(18.0, -40.0 + lick_bob * 1.2)
+					out["wash_paw_pos"] = Vector2(14.0, -49.5 + lick_bob * 1.5)
 			elif cyc < 1.90:
 				var u := (cyc - 0.95) / 0.95
 				var sweep := sin(u * TAU * 1.5)
 				var lift_c := cos(u * TAU * 1.5)
 				out["stage"] = "wash_face"
-				# Head actively coordinates & tilts with circular paw strokes across cheek & ear!
-				out["h_pos"] = Vector2(5.0 + sweep * 2.4, -59.5 + lift_c * 1.6)
-				out["h_rot"] = 0.14 + sweep * 0.15
-				out["wash_elbow_pos"] = Vector2(17.5 + sweep * 1.8, -45.0 + lift_c * 2.5)
-				out["wash_paw_pos"] = Vector2(11.5 + sweep * 5.2, -57.5 + lift_c * 5.5)
+				if g_side == "chest":
+					out["wash_licking"] = sweep > 0.15
+					out["h_pos"] = Vector2(6.0 + sweep * 1.6, -50.8 + absf(lift_c) * 2.2)
+					out["h_rot"] = 0.44 + sweep * 0.11
+					out["wash_elbow_pos"] = Vector2(7.0, -15.0)
+					out["wash_paw_pos"] = Vector2(7.0, -2.0)
+				else:
+					# Head actively coordinates & tilts with circular paw strokes across cheek & ear!
+					out["h_pos"] = Vector2(5.0 + sweep * 2.4 * side_sign, -59.5 + lift_c * 1.6)
+					out["h_rot"] = 0.14 * side_sign + sweep * 0.15
+					out["wash_elbow_pos"] = Vector2(17.5 + sweep * 1.8, -45.0 + lift_c * 2.5)
+					out["wash_paw_pos"] = Vector2(11.5 + sweep * 5.2, -57.5 + lift_c * 5.5)
 			elif cyc < 2.35:
 				out["stage"] = "pause_admire"
 				out["h_pos"] = Vector2(4.5, -60.5)
-				out["h_rot"] = 0.06
+				out["h_rot"] = 0.06 * side_sign
 				out["wash_elbow_pos"] = Vector2(15.0, -36.0)
 				out["wash_paw_pos"] = Vector2(12.0, -43.0)
 			else:
@@ -147,7 +166,7 @@ func evaluate(
 				var sm := u * u * (3.0 - 2.0 * u)
 				out["stage"] = "lower_paw"
 				out["h_pos"] = Vector2(lerpf(4.5, 3.5, sm), lerpf(-60.5, -61.5, sm))
-				out["h_rot"] = lerpf(0.06, 0.0, sm)
+				out["h_rot"] = lerpf(0.06 * side_sign, 0.0, sm)
 				out["wash_elbow_pos"] = Vector2(lerpf(15.0, 7.0, sm), lerpf(-36.0, -15.0, sm))
 				out["wash_paw_pos"] = Vector2(lerpf(12.0, 7.0, sm), lerpf(-43.0, -2.0, sm))
 

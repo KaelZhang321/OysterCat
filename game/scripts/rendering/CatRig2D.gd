@@ -73,6 +73,12 @@ var _turn_frame: Dictionary = {}
 var _transition_ctrl := CatTransitionController.new()
 var _limb_blender := CatLimbBlender.new()
 var _facial_layer := CatFacialLayer.new()
+var _body_skin_mesh := CatBodySkinMesh.new()
+var _action_dyn := CatActionDynamics.new()
+var _action_frame: Dictionary = {}
+var _view_state: Dictionary = {}
+var _prev_cursor_local: Vector2 = Vector2.ZERO
+var _radar_ears: Vector2 = Vector2.ZERO
 var _affect_state: Dictionary = {}
 var _skeleton_rig: CatSkeletonRig
 var debug_motion_overlay: bool = false
@@ -602,6 +608,7 @@ func _rebuild_torso_mesh(tp: String) -> void:
 	_torso_poly.polygon = morphed
 	_torso_poly.uv = _torso_base_uv
 	_torso_outline.points = morphed
+	_body_skin_mesh.bind_weights(_torso_base_poly, _torso_poly, _skeleton_rig)
 	var pkind := 1 if tp in ["sit", "typing", "upright_scratch", "picked_up"] else (2 if tp == "belly_up" else 0)
 	_mat_torso.set_shader_parameter("pose_kind", pkind)
 
@@ -756,8 +763,35 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	# Single-Source 2D Affective State Engine (Valence x Arousal -> conflict-free Ears, Tail, Pupils & Piloerection!)
 	_affect_state = CatAffectSystem.evaluate(cat, visual_pose)
 
-	# Continuous 8-Expression Facial Micro-Animation Layer driven by unified Affect State!
-	_facial_layer.step(dt, visual_pose, is_sick, is_hungry, is_hovered, _affect_state)
+	# Module 3: Full-Action Anticipation -> Launch -> Absorb -> Settle Micro-Rhythm Dynamics!
+	_action_frame = _action_dyn.step(dt, visual_pose, is_airborne, phys_vx, phys_vy, cat)
+	if bool(_action_frame.get("just_landed", false)):
+		_body_skin_mesh.trigger_landing_impact(float(_action_frame.get("landing_impact", 180.0)))
+		trigger_squash_impulse(Vector2(1.15, -1.25))
+	if bool(_action_frame.get("trigger_brake_tail", false)):
+		_tail_ctrl.apply_turn_impulse(-0.55)
+	_body_skin_mesh.step_dynamics(dt)
+
+	# Calm natural breathing (deeper soothing swell when purring — ZERO high-frequency pixel shaking!)
+	var breath := sin(_time * 1.75) * float(CatConfig.ANIMATION["breathing_amp"]) * (1.0 + _purr_amp * 0.65)
+
+	# Module 5: Unilateral Acoustic Radar Ears (sudden motion burst swivels ONLY stimulus-side ear 26..38 deg!)
+	if _prev_cursor_local == Vector2.ZERO:
+		_prev_cursor_local = cursor_local
+	_radar_ears = CatHabitMemory.evaluate_unilateral_radar_ears(
+		cursor_local, _prev_cursor_local, dt, position, _visual_facing_sign, _radar_ears.x, _radar_ears.y
+	)
+	_prev_cursor_local = cursor_local
+
+	# Module 4: Anatomical Facial Micro-Animation Layer (independent upper/lower lids, slit<->round pupils, 3-tier whiskers, unilateral radar ears!)
+	var amb_bright := float(cat.get("ambient_brightness", 0.88 if visual_pose == "sun_sprawl" else 0.52))
+	_facial_layer.step(dt, visual_pose, is_sick, is_hungry, is_hovered, _affect_state, amb_bright, breath, _radar_ears.x, _radar_ears.y)
+
+	# Module 1: True 2.5D Five-Viewpoint Perspective Morphing & Dynamic Limb Z-Order Parity!
+	_view_state = CatViewMorpher.evaluate(_turn_frame, _head_look_25d, _torso_pose_for(visual_pose), visual_pose)
+	_mat_torso.set_shader_parameter("yaw_scroll", float(_view_state.get("uv_yaw_scroll", 0.0)))
+	if _far_limbs_node != null:
+		_far_limbs_node.z_index = 1 if bool(_view_state.get("limb_z_swapped", false)) else 0
 
 	# Target-Driven 5-Phase Tail Chase (Spec Section 4.2: tracks actual live spring-tail tip!)
 	if visual_pose == "chase_tail" and _tail_pts.size() >= 7:
@@ -779,8 +813,6 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		_slow_blink_timer = float(CatConfig.ANIMATION["slow_blink_sec"])
 		_slow_blink_cd = _rng.randf_range(7.0, 14.0)
 
-	# Calm natural breathing (deeper soothing swell when purring — ZERO high-frequency pixel shaking!)
-	var breath := sin(_time * 1.75) * float(CatConfig.ANIMATION["breathing_amp"]) * (1.0 + _purr_amp * 0.65)
 	_pose_frame = _pose_ctrl.evaluate(dt, _time, visual_pose, _pose_elapsed, float(cat.get("state_timer", 5.0)), breath, _body_profile)
 	var dream_ear := maxf(float(_pose_frame.get("sleep_ear_twitch", 0.0)), float(cat.get("sleep_ear_nudge", 0.0)))
 	if dream_ear > 0.01:
@@ -788,6 +820,7 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		_ear_r_twitch = maxf(_ear_r_twitch, dream_ear * 0.55)
 	var body_mot := _gait_ctrl.compute_body_motion(_body_profile, phys_vx)
 	var hop_y: float = float(body_mot["vertical_offset"]) if (is_walking and not is_airborne and spd > 10.0) else 0.0
+	hop_y += _body_skin_mesh.landing_compression * 3.2 + float(_action_frame.get("crouch_depth", 0.0)) * 3.8
 
 	_smoothed_ax = lerpf(_smoothed_ax, phys_ax, clampf(dt * 5.0, 0.0, 1.0))
 	var shake_x := sin(_time * 20.0) * 1.0 if visual_pose == "scared_hide" else 0.0
@@ -798,8 +831,10 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	elif is_airborne:
 		body_rot = clampf(-phys_vy * 0.00050, -0.24, 0.26)
 	elif is_walking:
-		# Smoothly filtered acceleration / braking lean (ZERO 1-frame substep jerk!)
-		body_rot = clampf(_smoothed_ax * 0.000024 * signf(_facing_scale), -0.055, 0.055)
+		# Smoothly filtered acceleration / start-walk / hard-braking lean (Module 3 micro-rhythm!)
+		var start_l := float(_action_frame.get("start_lean", 0.0)) * 0.042
+		var brake_l := -float(_action_frame.get("brake_lean", 0.0)) * 0.068
+		body_rot = clampf(_smoothed_ax * 0.000024 * signf(_facing_scale) + start_l + brake_l, -0.095, 0.085)
 
 	var typing := (visual_pose == "typing_desk")
 	_desk_node.visible = typing
@@ -1239,48 +1274,30 @@ func _draw_digitigrade_leg(
 ) -> void:
 	CatLayerRenderer.draw_digitigrade_leg(canvas, pts, widths, fill_color, sock_color, outline, str(skin_dict.get("art_overlay", "")) == "cyber_egyptian", paw_curl, seamless_top, slope_angle, skin_dict.get("coat", {}), is_far)
 
-## Real-Time Organic Spine Wave & Ribcage Breathing Mesh Deformation (eliminates rigid shadow-puppet torso!)
+## Module 1 + Module 2: Native 4-Bone Linear Blend Skinning + Scapula Slide + Landing Compression + 2.5D 5-Viewpoint Morph!
 ## Keeps _torso_poly.uv pinned strictly to rest _torso_base_uv so coat markings NEVER swim or stretch!
 func _apply_live_spine_wave(breath: float, is_walking: bool, is_gallop: bool) -> void:
-	var n := _torso_base_poly.size()
-	if n < 6:
+	if _torso_base_poly.size() < 6:
 		return
-	var min_x := INF
-	var max_x := -INF
-	var min_y := INF
-	var max_y := -INF
-	for pt in _torso_base_poly:
-		min_x = minf(min_x, pt.x)
-		max_x = maxf(max_x, pt.x)
-		min_y = minf(min_y, pt.y)
-		max_y = maxf(max_y, pt.y)
-	var span_x := maxf(1.0, max_x - min_x)
-	var span_y := maxf(1.0, max_y - min_y)
-	var g_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU if is_walking else 0.0
+	var g_phase := _gait_ctrl.get_gait_phase(_body_profile) if is_walking else 0.0
 	var wb := _walk_blend if is_walking else 0.0
-	var gal_m := 1.0 if is_gallop else 0.0
-
-	var deformed := PackedVector2Array()
-	deformed.resize(n)
-	for i in range(n):
-		var p := _torso_base_poly[i]
-		var sx := (p.x - min_x) / span_x # 0 = rump .. 1 = chest/neck
-		var sy := (p.y - min_y) / span_y # 0 = dorsal spine .. 1 = belly underside
-		var dy := 0.0
-		var dx := 0.0
-		# Soft organic ribcage/belly breathing swell (concentrated on mid-torso underside, never a stiff balloon!)
-		var mid_bell := sin(sx * PI)
-		dy += breath * 26.0 * mid_bell * (sy - 0.35)
-		if wb > 0.02:
-			# Living spine wave: subtle shoulder/croup alternation during walk, supple arch/extend during gallop!
-			var wave_amp := lerpf(1.35, 3.2, gal_m) * wb
-			var spine_arch := sin(g_ang - sx * 2.1) * wave_amp * mid_bell
-			var flex_x := sin(g_ang) * lerpf(0.6, 2.8, gal_m) * wb * (sx - 0.5)
-			dy += spine_arch
-			dx += flex_x
-		deformed[i] = Vector2(p.x + dx, p.y + dy)
-	_torso_poly.polygon = deformed
-	_torso_outline.points = deformed
+	var tp := _torso_pose_for(visual_pose)
+	var skinned := _body_skin_mesh.deform_skinned_torso(
+		_torso_base_poly,
+		breath,
+		g_phase,
+		wb,
+		is_gallop,
+		_head_pivot.position,
+		tp,
+		visual_pose,
+		_time,
+		float(_action_frame.get("crouch_depth", 0.0)),
+		float(_action_frame.get("brake_lean", 0.0))
+	)
+	var morphed := CatViewMorpher.apply_view_morph_to_polygon(skinned, _view_state, tp)
+	_torso_poly.polygon = morphed
+	_torso_outline.points = morphed
 
 ## Renders seamless curved organic fur Neck Bridge connecting live torso shoulders directly into _head_pivot!
 func _draw_neck_bridge(canvas: Node2D) -> void:
@@ -1415,9 +1432,10 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 	if tp in ["sleep", "loaf", "box", "typing"]:
 		return
 	var raw_base := _coat_color("base_color", "#F59E42")
+	var far_shade := float(_view_state.get("far_depth_shade", 0.16))
 	# Prevent dark-coat far legs (e.g. cyber_egyptian) from vanishing into pitch black!
-	var base := raw_base.lerp(Color("#232B42"), 0.22) if raw_base.get_luminance() < 0.14 else raw_base.darkened(0.16)
-	var sock := _paw_fill_color().darkened(0.12)
+	var base := raw_base.lerp(Color("#232B42"), 0.22) if raw_base.get_luminance() < 0.14 else raw_base.darkened(far_shade)
+	var sock := _paw_fill_color().darkened(far_shade * 0.75)
 	var out := _warm_outline_color()
 
 	match tp:
@@ -1496,9 +1514,14 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 			var hl_t := float(_turn_frame.get("hind_step_lift", 0.0))
 			var fl_t := float(_turn_frame.get("front_step_lift", 0.0))
 			var s0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-15.0 * sw_f, -14.0), Vector2(-18.5 * sw_f, -9.0 - hl_t * 0.4), Vector2(-17.5 * sw_f, -5.5 - hl_t)))
-			var s1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(11.5 * sw_f, -27.0), Vector2(13.0 * sw_f, -15.0 - fl_t * 0.4), Vector2(13.2 * sw_f, -5.5 - fl_t)))
 			_draw_digitigrade_leg(canvas, s0, [5.4, 4.6, 4.0, 3.6], base, sock, out, 0.0, false, 0.0, true)
-			_draw_digitigrade_leg(canvas, s1, [5.2, 4.5, 3.9, 3.5], base, sock, out, 0.0, false, 0.0, true)
+			if (visual_pose == "groom" or visual_pose == "face_wash") and str(_pose_frame.get("groom_side", "near")) == "far":
+				var elb_f: Vector2 = _pose_frame.get("wash_elbow_pos", Vector2(17.0, -44.0)) + Vector2(3.5, -2.0)
+				var paw_f: Vector2 = _pose_frame.get("wash_paw_pos", Vector2(12.0, -54.0)) + Vector2(3.0, -2.0)
+				_draw_feline_leg(canvas, Vector2(11.5 * sw_f, -31.0), elb_f, paw_f, 5.2, 3.6, base, sock, out, true, false)
+			else:
+				var s1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(11.5 * sw_f, -27.0), Vector2(13.0 * sw_f, -15.0 - fl_t * 0.4), Vector2(13.2 * sw_f, -5.5 - fl_t)))
+				_draw_digitigrade_leg(canvas, s1, [5.2, 4.5, 3.9, 3.5], base, sock, out, 0.0, false, 0.0, true)
 		"stretch":
 			var f_ext := float(_pose_frame.get("stretch_fore_ext", 0.8))
 			var h_ext := float(_pose_frame.get("stretch_hind_ext", 0.0))
@@ -1624,10 +1647,14 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 				var sn2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-11, -9), Vector2(-7, -4.5 - hl_n * 0.3), Vector2(-4, -2.5 - hl_n * 0.6)))
 				_draw_digitigrade_leg(canvas, sn2, [5.4, 4.8, 4.2, 3.7], base, belly, out, 0.0, true)
 
-			if visual_pose == "groom" or visual_pose == "face_wash":
+			if (visual_pose == "groom" or visual_pose == "face_wash") and str(_pose_frame.get("groom_side", "near")) == "near":
 				var elb_w: Vector2 = _pose_frame.get("wash_elbow_pos", Vector2(17.0, -44.0))
 				var paw_w: Vector2 = _pose_frame.get("wash_paw_pos", Vector2(12.0, -54.0))
 				_draw_feline_leg(canvas, Vector2(7, -34), elb_w, paw_w, 5.4, 3.8, base, belly, out, true, true)
+			elif visual_pose == "miss_embarrassed" and bool(_action_frame.get("miss_cover_lick", false)):
+				# Module 3: Embarrassed pounce-miss sheepish paw-lick cover-up!
+				var lk := sin(_time * 9.0) * 1.6
+				_draw_feline_leg(canvas, Vector2(7, -32), Vector2(16, -39 + lk * 0.5), Vector2(13, -48 + lk), 5.4, 3.8, base, belly, out, true, true)
 			elif visual_pose == "watch_fish":
 				var tap := maxf(0.0, sin(_time * 2.5))
 				if tap > 0.3:
@@ -2052,11 +2079,14 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 	var ear_flat_y := maxf(0.0, _ear_mood) * 4.5 # Airplane ears flatten outward/down!
 
 	if ear_style != "folded":
-		var lt := _ear_l_twitch * 2.0 + clampf(-_radar_ear_bias * 1.4, -1.2, 1.4) + _facial_layer.ear_angle_l * 0.22
-		var rt := _ear_r_twitch * 2.0 + clampf(_radar_ear_bias * 1.4, -1.2, 1.4) + _facial_layer.ear_angle_r * 0.22
+		# Module 5: Independent Unilateral Radar Ear Swivel (single-side acoustic stimulus rotates ONLY that ear!)
+		var lt := _ear_l_twitch * 2.0 + clampf(-_radar_ear_bias * 1.4, -1.2, 1.4) + _facial_layer.ear_angle_l * 0.22 + _facial_layer.ear_radar_l * 0.14
+		var rt := _ear_r_twitch * 2.0 + clampf(_radar_ear_bias * 1.4, -1.2, 1.4) + _facial_layer.ear_angle_r * 0.22 + _facial_layer.ear_radar_r * 0.14
 		var in_tip_y := (-17.5 - 9.2 * ear_sz * (0.88 + 0.12 * ear_pt)) * 0.85 + ear_flat_y
-		canvas.draw_colored_polygon(PackedVector2Array([Vector2(-20.4 * hs + ear_px, -11.5 * hs), Vector2(-12.4 * hs + ear_px, -16.2 * hs), Vector2(-18.4 * hs + lt + ear_px - ear_flat_y * 0.6, in_tip_y)]), ear_in)
-		canvas.draw_colored_polygon(PackedVector2Array([Vector2(20.4 * hs + ear_px, -11.5 * hs), Vector2(12.4 * hs + ear_px, -16.2 * hs), Vector2(18.4 * hs - rt + ear_px + ear_flat_y * 0.6, in_tip_y)]), ear_in)
+		var rad_ly := absf(_facial_layer.ear_radar_l) * 0.06
+		var rad_ry := absf(_facial_layer.ear_radar_r) * 0.06
+		canvas.draw_colored_polygon(PackedVector2Array([Vector2(-20.4 * hs + ear_px, -11.5 * hs), Vector2(-12.4 * hs + ear_px, -16.2 * hs), Vector2(-18.4 * hs + lt + ear_px - ear_flat_y * 0.6, in_tip_y + rad_ly)]), ear_in)
+		canvas.draw_colored_polygon(PackedVector2Array([Vector2(20.4 * hs + ear_px, -11.5 * hs), Vector2(12.4 * hs + ear_px, -16.2 * hs), Vector2(18.4 * hs - rt + ear_px + ear_flat_y * 0.6, in_tip_y + rad_ry)]), ear_in)
 
 	var base_lum := _coat_color("base_color", "#F59E42").get_luminance()
 	if not is_cyber and base_lum > 0.36:
@@ -2108,9 +2138,10 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 		elif is_embarrassed:
 			canvas.draw_line(Vector2(ex - 4.2, ey + 0.8), Vector2(ex + 4.2, ey + 0.8), lash_col, 2.0, true)
 		else:
-			# Iconic Glassy Luminous Ring Eyes with lower-iris crescent glow, 2.5D foreshortening & continuous CatFacialLayer!
+			# Module 4: Glassy Luminous Ring Eyes + Dual-Driven Vertical Slit<->Round Pupils + Independent Upper/Lower Curved Eyelids!
+			var wink_delta := (_facial_layer.asymmetric_wink if idx == 0 else -_facial_layer.asymmetric_wink) * 0.45
 			var r := (6.4 if is_wide else 6.1) * clampf(0.88 + _facial_layer.eye_open * 0.12, 0.86, 1.08)
-			var ry_open := r * clampf(_facial_layer.eye_open, 0.55, 1.06)
+			var ry_open := r * clampf(_facial_layer.eye_open - maxf(0.0, wink_delta), 0.52, 1.06)
 			var iris := eye_l if idx == 0 else eye_r
 			var pc := Vector2(ex, ey) + _pupil_offset * 0.40
 			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey), r * fore_x, ry_open, 18), iris)
@@ -2118,8 +2149,11 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 			var glow_col := iris.lightened(0.38)
 			glow_col.a = 0.48
 			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey + ry_open * 0.34), r * 0.68 * fore_x, ry_open * 0.34, 14), glow_col)
-			var pr_y := ry_open * clampf((0.75 if is_wide else 0.69) * _facial_layer.pupil_scale, 0.52, 0.83)
-			var pr_x := pr_y * (0.76 if is_calm_slit else 1.0)
+			var pr_y := ry_open * clampf((0.75 if is_wide else 0.69) * _facial_layer.pupil_scale, 0.52, 0.84)
+			var slit_r := clampf(_facial_layer.pupil_slit_ratio, 0.34, 1.0)
+			if is_calm_slit:
+				slit_r = minf(slit_r, 0.52)
+			var pr_x := pr_y * slit_r
 			canvas.draw_colored_polygon(_ellipse_points(pc, pr_x * fore_x, pr_y, 16), Color("#0D101A"))
 			if is_starry:
 				canvas.draw_line(Vector2(ex - 3.0, ey), Vector2(ex + 3.0, ey), Color("#FEF08A"), 1.6, true)
@@ -2127,16 +2161,47 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 			else:
 				canvas.draw_circle(pc + Vector2(pr_x * 0.34 * fore_x, -pr_y * 0.32), pr_y * 0.33, Color.WHITE)
 				canvas.draw_circle(pc + Vector2(-pr_x * 0.30 * fore_x, pr_y * 0.32), pr_y * 0.14, Color(1, 1, 1, 0.82))
+			# Independent Upper Eyelid Drop (drowsy/relaxed/annoyed) & Lower Cheek-Lift Lid (Duchenne happy squint!)
+			var lid_col := _coat_color("base_color", "#F59E42")
+			if str(coat.get("pattern_type", "solid")) == "tuxedo":
+				lid_col = _coat_color("pattern_primary_color", "#1E293B")
+			var up_amt := clampf(_facial_layer.upper_lid + maxf(0.0, wink_delta), 0.0, 0.72)
+			if up_amt > 0.14 and not is_wide:
+				var lid_y := ey - ry_open + up_amt * ry_open * 0.85
+				var lid_poly := PackedVector2Array([
+					Vector2(ex - r * fore_x - 0.8, ey - ry_open - 1.0),
+					Vector2(ex + r * fore_x + 0.8, ey - ry_open - 1.0),
+					Vector2(ex + r * fore_x + 0.5, lid_y),
+					Vector2(ex, lid_y + 0.8),
+					Vector2(ex - r * fore_x - 0.5, lid_y)
+				])
+				canvas.draw_colored_polygon(lid_poly, lid_col)
+				canvas.draw_polyline(PackedVector2Array([Vector2(ex - r * fore_x, lid_y), Vector2(ex, lid_y + 0.8), Vector2(ex + r * fore_x, lid_y)]), lash_col, 1.35, true)
+			var lo_amt := clampf(_facial_layer.lower_lid, 0.0, 0.65)
+			if lo_amt > 0.16 and not is_wide:
+				var lo_y := ey + ry_open - lo_amt * ry_open * 0.65
+				var lo_poly := PackedVector2Array([
+					Vector2(ex - r * fore_x - 0.5, lo_y),
+					Vector2(ex, lo_y - 1.1),
+					Vector2(ex + r * fore_x + 0.5, lo_y),
+					Vector2(ex + r * fore_x + 0.8, ey + ry_open + 1.0),
+					Vector2(ex - r * fore_x - 0.8, ey + ry_open + 1.0)
+				])
+				canvas.draw_colored_polygon(lo_poly, lid_col)
+				canvas.draw_polyline(PackedVector2Array([Vector2(ex - r * fore_x * 0.85, lo_y), Vector2(ex, lo_y - 1.1), Vector2(ex + r * fore_x * 0.85, lo_y)]), lash_col, 1.1, true)
 
 	# Dainty 2.5D-projected Nose (with subtle sniffing twitch + crisp dew highlight!) & Clean Delicate Mouth
 	var nc := p25 + Vector2(0.0, -_facial_layer.nose_twitch * 0.85)
 	canvas.draw_colored_polygon(PackedVector2Array([Vector2(-2.0, 6.1) + nc, Vector2(2.0, 6.1) + nc, Vector2(0.0, 8.2) + nc]), nose)
 	canvas.draw_circle(Vector2(-0.5, 6.7) + nc, 0.55, Color(1, 1, 1, 0.55))
 	if is_yawn_now:
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 11.4) + nc, 4.8, 4.4, 14), Color("#F43F5E"))
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 13.5) + nc, 3.0, 1.9, 10), Color("#FDA4AF"))
-		canvas.draw_polyline(_ellipse_points(Vector2(0, 11.4) + nc, 4.8, 4.4, 14), mouth_col, 1.3, true)
-	elif visual_pose == "blep" or bool(_pose_frame.get("wash_licking", false)) or (visual_pose == "belly_bask" and sin(_time * 0.8) > 0.2):
+		# Module 4: Progressive Yawn Jaw Opening + Curled Pink Tongue Tip!
+		var j_o := maxf(0.55, _facial_layer.jaw_open)
+		var t_c := maxf(0.45, _facial_layer.tongue_curl)
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 10.6 + j_o * 1.1) + nc, 4.4 * (0.75 + j_o * 0.30), 2.4 + j_o * 2.4, 14), Color("#F43F5E"))
+		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 12.2 + j_o * 1.5 - t_c * 0.6) + nc, 2.8, 1.4 + t_c * 0.8, 10), Color("#FDA4AF"))
+		canvas.draw_polyline(_ellipse_points(Vector2(0, 10.6 + j_o * 1.1) + nc, 4.4 * (0.75 + j_o * 0.30), 2.4 + j_o * 2.4, 14), mouth_col, 1.3, true)
+	elif visual_pose == "blep" or bool(_pose_frame.get("wash_licking", false)) or bool(_action_frame.get("miss_cover_lick", false)) or (visual_pose == "belly_bask" and sin(_time * 0.8) > 0.2):
 		canvas.draw_arc(Vector2(-2.2, 9.2) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
 		canvas.draw_arc(Vector2(2.2, 9.2) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
 		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 11.8) + nc, 2.6, 2.9, 10), Color("#FB7185"))
@@ -2167,14 +2232,15 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 		canvas.draw_arc(Vector2(-2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
 		canvas.draw_arc(Vector2(2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
 
-	# 2.5D Perspective Whiskers (near cheek slightly longer + facial expression flare/droop!)
+	# Module 4: 3-Tier Dynamic 2.5D Whiskers (upper/mid/lower vibrissae coupled to breathing & curious sniffing!)
 	var wc := Color(str(coat["whisker_color"])) if coat.has("whisker_color") else Color(out.r, out.g, out.b, 0.50)
-	var w_flare := _facial_layer.whisker_offset * 0.85
+	var w_flare := _facial_layer.whisker_fan * 0.85
 	for side: float in [-1.0, 1.0]:
 		var w_scale := 1.0 + side * _head_look_25d.x * 0.16
-		var w_start := Vector2(side * 13.8, 5.0) + p25 * 0.85
-		canvas.draw_line(w_start, w_start + Vector2(side * 9.5 * w_scale, -1.2 - w_flare), wc, 0.95, true)
-		canvas.draw_line(w_start + Vector2(0, 2.5), w_start + Vector2(side * 9.0 * w_scale, 3.4 - w_flare * 0.5), wc, 0.95, true)
+		var w_start := Vector2(side * 13.6, 4.4) + p25 * 0.85
+		canvas.draw_line(w_start, w_start + Vector2(side * 9.2 * w_scale, -2.0 - w_flare), wc, 0.92, true)
+		canvas.draw_line(w_start + Vector2(0.0, 2.0), w_start + Vector2(side * 10.0 * w_scale, 1.4 - w_flare * 0.55), wc, 0.95, true)
+		canvas.draw_line(w_start + Vector2(-side * 0.4, 4.0), w_start + Vector2(side * 8.4 * w_scale, 4.8 - w_flare * 0.25), wc, 0.85, true)
 
 	if visual_pose == "celebrate_catch":
 		canvas.draw_colored_polygon(_ellipse_points(Vector2(10, 13), 7.8, 4.6, 12), Color("#94A3B8"))

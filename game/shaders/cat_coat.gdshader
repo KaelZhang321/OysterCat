@@ -14,6 +14,7 @@ uniform float pattern_scale = 1.0;
 uniform float pattern_seed = 1.0;
 uniform int part_kind = 0; // 0:torso 1:head 2:tail 3:ear 4:paw
 uniform int pose_kind = 0; // 0:horizontal side-profile 1:upright sit/typing 2:supine belly_up
+uniform float yaw_scroll = 0.0; // Module 1: 2.5D cylindrical yaw UV roll during 5-viewpoint turnaround!
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21) + pattern_seed * 0.137);
@@ -38,6 +39,10 @@ float fbm(vec2 uv) {
 
 void fragment() {
 	vec2 uv = UV;
+	if (part_kind == 0 && abs(yaw_scroll) > 0.001) {
+		float cyl_curve = 1.0 - abs(uv.y - 0.5) * 0.65;
+		uv.x = clamp(uv.x + yaw_scroll * cyl_curve, 0.0, 1.0);
+	}
 	vec3 col = base_color.rgb;
 
 	// Pose-aware sculpted belly/chest tonal blend on torso (horizontal vs upright chest bib vs supine belly-up!)
