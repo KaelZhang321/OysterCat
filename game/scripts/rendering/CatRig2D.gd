@@ -595,7 +595,8 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	is_sick = bool(cat.get("is_sick", false))
 	is_hungry = float(cat["needs"]["hunger"]) < 25.0
 
-	var age_days := float(int(Time.get_unix_time_from_system()) - int(cat.get("adopted_unix", 0))) / 86400.0
+	var now_u := GameManager.sim_clock.now_unix() if (GameManager != null and GameManager.sim_clock != null) else int(Time.get_unix_time_from_system())
+	var age_days := float(now_u - int(cat.get("adopted_unix", 0))) / 86400.0
 	var age_mult := 0.86 if age_days < 3.0 else (0.94 if age_days < 10.0 else 1.0)
 	var stage_head_bias := 1.06 if age_days < 3.0 else (0.98 if age_days < 10.0 else 1.0)
 	lifecycle_scale = age_mult * BASE_VISUAL_SCALE
