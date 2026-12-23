@@ -731,7 +731,7 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		if _skeleton_rig != null:
 			CatIKController.sync_skeleton_two_bone_ik_flip(_skeleton_rig.skeleton, _visual_facing_sign < 0.0)
 		trigger_squash_impulse(Vector2(1.05, -0.85))
-		_tail_ctrl.trigger_turn_impulse(_visual_facing_sign)
+		_tail_ctrl.apply_turn_impulse(1.0)
 
 	# Delegate locomotion timing to unified CatGaitController + keep legacy mirror fields synced
 	var is_gallop := visual_pose in ["run", "zoomies", "chase_mouse"]
@@ -1171,11 +1171,12 @@ func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: fl
 			_debug_leg_stance[i] = true
 	elif is_walking and not is_airborne:
 		_foot_placement.begin_frame()
+		var max_reach_dx := maxf(24.0, _gait_ctrl.cycle_length_for(_body_profile) * 0.56)
 		for i in range(4):
 			var raw_ev := _eval_hildebrand_foot(i)
 			var hip := _hip_pos_for(i)
 			var ev := _foot_placement.evaluate_locked_foot(
-				i, raw_ev, hip, position.x, _visual_facing_sign, lifecycle_scale, phys_vx, _walk_blend, 22.0
+				i, raw_ev, hip, position.x, _visual_facing_sign, lifecycle_scale, phys_vx, _walk_blend, max_reach_dx
 			)
 			var local_p: Vector2 = ev["pos"]
 			_foot_wx[i] = float(ev["world_x"])
@@ -1188,6 +1189,17 @@ func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: fl
 			_debug_leg_chains[i] = _limb_blender.blend_chain(i, raw_chain)
 	else:
 		_foot_placement.reset()
+		if _torso_pose_for(visual_pose) == "walk" and visual_pose != "falling":
+			for i in range(4):
+				var rest_ev := _eval_hildebrand_foot(i)
+				var hip := _hip_pos_for(i)
+				var rest_chain: Array[Vector2]
+				if i == 0 or i == 2:
+					rest_chain = CatGaitController.solve_hind_3seg_bio(hip, rest_ev["pos"], 0.5, -1.0, i < 2, appearance_config)
+				else:
+					rest_chain = CatGaitController.solve_front_3seg_bio(hip, rest_ev["pos"], 0.5, -1.0, i < 2, appearance_config)
+				_debug_leg_chains[i] = _limb_blender.blend_chain(i, rest_chain)
+				_debug_leg_stance[i] = true
 
 	if _skeleton_rig != null:
 		var tlen: float = float(_body_profile.get("torso_len", 1.0))

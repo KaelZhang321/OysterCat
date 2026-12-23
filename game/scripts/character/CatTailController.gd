@@ -8,16 +8,20 @@ extends RefCounted
 ## - Floor/surface collision constraint (tail vertebrae never clip below Dock floor on ground poses!)
 
 var points: PackedVector2Array = PackedVector2Array()
-var _turn_impulse_x: float = 0.0
+var _turn_whip_offset: float = 0.0
+var _turn_whip_vel: float = 0.0
+
+## Triggers critically-damped physical whip-follow inertia across the 6-segment tail when pivoting facing!
+func apply_turn_impulse(strength: float = 1.0) -> void:
+	_turn_whip_vel = clampf(_turn_whip_vel + 92.0 * strength, -140.0, 140.0)
+
+func trigger_turn_impulse(new_facing_sign: float) -> void:
+	apply_turn_impulse(1.0 if new_facing_sign == 0.0 else signf(-new_facing_sign))
 
 func _init() -> void:
 	points.resize(7)
 	for i in range(7):
 		points[i] = Vector2(-24.0 - i * 5.2, -24.0 - i * 3.8)
-
-## Triggers physical delayed whip-follow inertia across the 6-segment tail when the cat pivots facing!
-func trigger_turn_impulse(new_facing_sign: float) -> void:
-	_turn_impulse_x = clampf(-new_facing_sign * 14.0, -16.0, 16.0)
 
 func step(
 	dt: float,
@@ -63,8 +67,10 @@ func step(
 	var is_tucked := (tail_mode == "tucked")
 	var wag_freq := 7.2 if scared else (5.8 if is_lashing else (4.2 if visual_pose == "chase_tail" else (5.0 if is_hunting else 1.55)))
 	var wag_amp := 7.5 if scared else (7.8 if is_lashing else (9.0 if visual_pose == "chase_tail" else (2.4 if visual_pose == "sun_sprawl" else 3.4)))
-	_turn_impulse_x *= exp(-dt * 5.8)
-	var inertia_x := clampf(-vel_x * 0.032 * signf(facing_scale) + _turn_impulse_x, -16.0, 16.0)
+	var whip_force := -_turn_whip_offset * 48.0 - _turn_whip_vel * 11.0
+	_turn_whip_vel += whip_force * minf(dt, 0.05)
+	_turn_whip_offset = clampf(_turn_whip_offset + _turn_whip_vel * minf(dt, 0.05), -14.0, 14.0)
+	var inertia_x := clampf(-vel_x * 0.032 * signf(facing_scale) + _turn_whip_offset, -14.0, 14.0)
 
 	var target_chain := PackedVector2Array()
 	target_chain.resize(7)
