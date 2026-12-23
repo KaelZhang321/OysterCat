@@ -940,6 +940,90 @@ func _test_scene_and_shader_load() -> void:
 		_assert(CatBehaviorController.priority_for_state("falling") < CatBehaviorController.priority_for_state("head_pat") and CatBehaviorController.priority_for_state("head_pat") < CatBehaviorController.priority_for_state("walk"), "CatBehaviorController enforces P0 Safety > P1 User > P3 Explore priority hierarchy")
 		_assert(GameManager.environment_ctrl.get_surfaces().size() >= 1, "EnvironmentController exposes unified desktop/Dock/window/sunlight surface abstraction")
 
+		# Verify Sprint 3: Multi-Phase Life Actions (BellyUp/WashFace/Stretch/Sleep), Spatial Turnaround, AnimationTree & Limb Continuity
+		var p_ctrl := CatPoseController.new()
+		var bu_stages := {}
+		var bu_torso_early := p_ctrl.resolve_torso_pose("belly_bask", 0.10, 5.0)
+		var bu_torso_mid := p_ctrl.resolve_torso_pose("belly_bask", 1.10, 4.0)
+		var bu_torso_exit := p_ctrl.resolve_torso_pose("belly_bask", 2.60, 0.30)
+		for sample_b in [[0.10, 5.0], [0.35, 4.5], [0.65, 4.0], [1.20, 3.5], [2.60, 0.30]]:
+			var ev_b := p_ctrl.evaluate(0.05, 1.0, "belly_bask", float(sample_b[0]), float(sample_b[1]), 0.01, bp_s2)
+			bu_stages[str(ev_b["stage"])] = true
+		_assert(bu_stages.has("lower") and bu_stages.has("side_lie") and bu_stages.has("roll_over") and bu_stages.has("expose_belly") and bu_stages.has("recover") and bu_torso_early == "sun_sprawl" and bu_torso_mid == "belly_up" and bu_torso_exit == "sun_sprawl", "Sprint 3 BellyUp traverses all 5 continuous Enter->Execute->Exit stages with smooth torso morphs")
+
+		var wf_stages := {}
+		var wf_lick_seen := false
+		var wf_hrot_min := 99.0
+		var wf_hrot_max := -99.0
+		for wi in range(56):
+			var ev_w := p_ctrl.evaluate(0.05, float(wi) * 0.05, "face_wash", float(wi) * 0.05, 5.0, 0.01, bp_s2)
+			wf_stages[str(ev_w["stage"])] = true
+			if bool(ev_w["wash_licking"]):
+				wf_lick_seen = true
+			if str(ev_w["stage"]) == "wash_face":
+				wf_hrot_min = minf(wf_hrot_min, float(ev_w["h_rot"]))
+				wf_hrot_max = maxf(wf_hrot_max, float(ev_w["h_rot"]))
+		_assert(wf_stages.has("raise_paw") and wf_stages.has("lick_paw") and wf_stages.has("wash_face") and wf_stages.has("pause_admire") and wf_stages.has("lower_paw") and wf_lick_seen and (wf_hrot_max - wf_hrot_min) > 0.15, "Sprint 3 WashFace traverses all 5 stages with paw-licking tongue and active head coordination")
+
+		var st_stages := {}
+		var st_yawn_seen := false
+		var st_fore_max := 0.0
+		var st_hind_max := 0.0
+		for si3 in range(84):
+			var ev_s := p_ctrl.evaluate(0.05, float(si3) * 0.05, "stretch", float(si3) * 0.05, 5.0, 0.01, bp_s2)
+			st_stages[str(ev_s["stage"])] = true
+			if bool(ev_s["stretch_yawn"]):
+				st_yawn_seen = true
+			st_fore_max = maxf(st_fore_max, float(ev_s["stretch_fore_ext"]))
+			st_hind_max = maxf(st_hind_max, float(ev_s["stretch_hind_ext"]))
+		_assert(st_stages.has("fore_dip") and st_stages.has("arch_spine") and st_stages.has("hind_extend") and st_stages.has("recover") and st_yawn_seen and st_fore_max > 0.9 and st_hind_max > 0.9, "Sprint 3 Stretch traverses all 4 stages (fore_dip->arch_spine+yawn->hind_extend->recover)")
+
+		var sl_stages := {}
+		var sl_eye_entry := float(p_ctrl.evaluate(0.05, 0.1, "sleep", 0.10, 6.0, 0.01, bp_s2)["eye_open_mult"])
+		var sl_eye_deep := float(p_ctrl.evaluate(0.05, 2.0, "sleep", 2.00, 4.0, 0.01, bp_s2)["eye_open_mult"])
+		var sl_eye_wake := float(p_ctrl.evaluate(0.05, 5.5, "sleep", 5.50, 0.20, 0.01, bp_s2)["eye_open_mult"])
+		for sample_sl in [[0.20, 6.0], [1.00, 5.0], [2.50, 4.0], [5.50, 0.25]]:
+			sl_stages[str(p_ctrl.evaluate(0.05, 1.0, "sleep", float(sample_sl[0]), float(sample_sl[1]), 0.01, bp_s2)["stage"])] = true
+		_assert(sl_stages.has("lie_down") and sl_stages.has("curl_up") and sl_stages.has("deep_sleep") and sl_stages.has("wake_up") and sl_eye_entry > 0.5 and sl_eye_deep < 0.05 and sl_eye_wake > 0.4, "Sprint 3 Sleep traverses lie_down->curl_up->deep_sleep->wake_up with smooth eye closure & wake")
+
+		var trn := CatTurnController.new()
+		trn.reset(true)
+		var trn_stages := {}
+		var trn_min_w := 1.0
+		var front_lift_peak := 0.0
+		var hind_lift_peak := 0.0
+		var saw_midpoint := false
+		for ti3 in range(24):
+			var tf := trn.step(0.02, false, 0.42)
+			trn_stages[str(tf["stage"])] = true
+			trn_min_w = minf(trn_min_w, float(tf["visual_width"]))
+			front_lift_peak = maxf(front_lift_peak, float(tf["front_step_lift"]))
+			hind_lift_peak = maxf(hind_lift_peak, float(tf["hind_step_lift"]))
+			if bool(tf["midpoint_flipped"]):
+				saw_midpoint = true
+		_assert(trn_stages.has("look_target") and trn_stages.has("front_step") and trn_stages.has("hind_step") and trn_stages.has("tail_follow") and saw_midpoint and front_lift_peak > 3.5 and hind_lift_peak > 3.5 and trn_min_w >= 0.80, "Sprint 3 CatTurnController executes 5-stage spatial footwork turnaround with width >= 0.80", "min_w=%.2f" % trn_min_w)
+
+		var sk_at: CatSkeletonRig = rig._skeleton_rig
+		var anim_ok := true
+		for at_case in [["walk", "walk", "walk"], ["walk", "trot", "trot"], ["run", "gallop", "gallop"], ["sleep", "walk", "sleep"], ["stretch", "walk", "stretch"], ["face_wash", "walk", "wash_face"]]:
+			sk_at.travel_state(str(at_case[0]), str(at_case[1]))
+			if sk_at.get_active_anim_state() != str(at_case[2]):
+				anim_ok = false
+		_assert(sk_at.anim_tree != null and sk_at.anim_tree.active and anim_ok, "Sprint 3 CatSkeletonRig AnimationTree StateMachine transitions cleanly across locomotion & life actions")
+
+		var lb_s3 := CatLimbBlender.new()
+		lb_s3.notify_pose_change("walk", 0.30)
+		var prev_p := lb_s3.blend_chain(3, [Vector2(18, -32), Vector2(20, -20), Vector2(22, -10), Vector2(24, -2)])[3]
+		lb_s3.notify_pose_change("stretch", 0.32)
+		var max_step_jump := 0.0
+		var tgt_st := CatLimbBlender.promote_3pt_to_4pt(Vector2(10, -17), Vector2(23, -9), Vector2(34, -2))
+		for _lj in range(20):
+			lb_s3.step(0.016)
+			var cur_p := lb_s3.blend_chain(3, tgt_st)[3]
+			max_step_jump = maxf(max_step_jump, cur_p.distance_to(prev_p))
+			prev_p = cur_p
+		_assert(max_step_jump < 2.2, "Sprint 3 pose transitions bound single-frame paw jump smoothly (zero 1-frame snap)", "max_jump=%.2fpx" % max_step_jump)
+
 		inst._dashboard.open_centered(Vector2(1440, 820))
 		inst._dashboard._process(0.016)
 		inst._dashboard.close_panel()

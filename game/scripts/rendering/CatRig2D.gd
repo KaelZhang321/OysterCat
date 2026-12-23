@@ -66,6 +66,10 @@ var _gait_ctrl := CatGaitController.new()
 var _ik_ctrl := CatIKController.new()
 var _foot_placement := CatFootPlacement.new()
 var _tail_ctrl := CatTailController.new()
+var _pose_ctrl := CatPoseController.new()
+var _turn_ctrl := CatTurnController.new()
+var _pose_frame: Dictionary = {}
+var _turn_frame: Dictionary = {}
 var _transition_ctrl := CatTransitionController.new()
 var _limb_blender := CatLimbBlender.new()
 var _facial_layer := CatFacialLayer.new()
@@ -390,6 +394,9 @@ func _rebuild_head_mesh() -> void:
 	_head_outline.points = smooth
 
 func _torso_pose_for(vpose: String) -> String:
+	var life_tp := _pose_ctrl.resolve_torso_pose(vpose, _pose_elapsed, float(cat_snapshot.get("state_timer", 5.0)))
+	if not life_tp.is_empty():
+		return life_tp
 	match vpose:
 		"walk", "run", "zoomies", "chase_mouse", "celebrate_catch", "falling":
 			return "walk"
@@ -400,8 +407,7 @@ func _torso_pose_for(vpose: String) -> String:
 		"climb_wall", "climb_tree":
 			return "climb_vertical"
 		"belly_roll", "belly_bask", "bunny_kick":
-			# Multi-Stage Real-Cat Roll-Over (Spec Section 5.4): first side-lie (0..0.55s), then smoothly roll belly-up!
-			return "sun_sprawl" if (vpose == "belly_bask" and _pose_elapsed < 0.55) else "belly_up"
+			return "belly_up"
 		"scratch_post":
 			return "upright_scratch"
 		"eat", "drink_water":
@@ -637,8 +643,8 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 			trigger_squash_impulse(Vector2(1.7, -1.6))
 	else:
 		_pose_elapsed += dt
-		# Trigger multi-stage belly_bask roll transition once side-lie stage completes
-		if visual_pose == "belly_bask" and _last_torso_pose != _torso_pose_for(visual_pose):
+		# Trigger multi-stage life-action torso transitions (BellyUp lower/side_lie/roll/recover & Sleep lie_down/curl/wake)
+		if _pose_ctrl.is_life_action(visual_pose) and _last_torso_pose != _torso_pose_for(visual_pose):
 			_rebuild_torso_mesh(_torso_pose_for(visual_pose))
 
 	# Smooth easeInOut torso silhouette morphing & Unity-style IK/FK limb blending (ZERO 1-frame snap!)
@@ -673,43 +679,28 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	_squash += _squash_vel * dt
 	_squash = Vector2(clampf(_squash.x, 0.80, 1.22), clampf(_squash.y, 0.80, 1.22))
 
-	# Staged 3-Phase Spatial Turnaround (Spec Section 4.3: Head Leads -> Chest Pivots -> Pelvis & Tail Follow!)
+	# Multi-Phase 5-Stage Spatial Footwork Turnaround (Sprint 3 CatTurnController: look -> front_step -> midpoint -> hind_step -> tail_follow!)
 	var turn_dur: float = float(CatConfig.ANIMATION["turn_duration"])
 	var desired_right := facing_right
 	if visual_pose in ["typing_desk", "play_box", "picked_up"]:
 		desired_right = true
 
-	if desired_right != _prev_facing_right:
-		_prev_facing_right = desired_right
-		_turn_timer = turn_dur
-		_turn_switched = false
+	_turn_frame = _turn_ctrl.step(dt, desired_right, turn_dur)
+	_prev_facing_right = _turn_ctrl.desired_right
+	_turn_timer = _turn_ctrl.turn_timer
+	_turn_switched = _turn_ctrl.switched
+	_visual_facing_sign = float(_turn_frame["facing_sign"])
+	_facing_scale = float(_turn_frame["facing_scale"])
+	var turn_head_lead := float(_turn_frame["head_lead_25d"])
+	if bool(_turn_frame["started_turn"]):
 		trigger_squash_impulse(Vector2(-0.85, 0.95))
-
-	var turn_head_lead := 0.0
-	if _turn_timer > 0.0:
-		_turn_timer = maxf(0.0, _turn_timer - dt)
-		var turn_u := 1.0 - clampf(_turn_timer / maxf(0.05, turn_dur), 0.0, 1.0)
-		# Stage 1 (0..0.46): head & ears anticipate turn toward new side before torso switches
-		if turn_u < 0.46:
-			turn_head_lead = -sin((turn_u / 0.46) * PI * 0.5) * 0.92
-		elif not _turn_switched:
-			_turn_switched = true
-			_visual_facing_sign = 1.0 if desired_right else -1.0
-			_foot_placement.reset()
-			if _skeleton_rig != null:
-				CatIKController.sync_skeleton_two_bone_ik_flip(_skeleton_rig.skeleton, _visual_facing_sign < 0.0)
-			trigger_squash_impulse(Vector2(1.05, -0.85))
-			# Stage 3 inertia: spring tail lags & sweeps gracefully behind new rump!
-			for ti in range(1, _tail_vels.size()):
-				_tail_vels[ti].x += 105.0 * (float(ti) / 6.0)
-		else:
-			turn_head_lead = (1.0 - clampf((turn_u - 0.46) / 0.54, 0.0, 1.0)) * 0.55
-	else:
-		_visual_facing_sign = 1.0 if desired_right else -1.0
-
-	# Keep body thickness >= 0.90 at all times (never pancake-squish like a 2D cardboard cutout!)
-	var pivot_thick := 1.0 - sin(clampf(_turn_timer / maxf(0.05, turn_dur), 0.0, 1.0) * PI) * 0.10
-	_facing_scale = _visual_facing_sign * pivot_thick
+	if bool(_turn_frame["midpoint_flipped"]):
+		_foot_placement.reset()
+		if _skeleton_rig != null:
+			CatIKController.sync_skeleton_two_bone_ik_flip(_skeleton_rig.skeleton, _visual_facing_sign < 0.0)
+		trigger_squash_impulse(Vector2(1.05, -0.85))
+		for ti in range(1, _tail_vels.size()):
+			_tail_vels[ti].x += 105.0 * (float(ti) / 6.0)
 
 	# Delegate locomotion timing to unified CatGaitController + keep legacy mirror fields synced
 	var is_gallop := visual_pose in ["run", "zoomies", "chase_mouse"]
@@ -728,6 +719,8 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	_walk_blend = _gait_ctrl.walk_blend
 	_gait_mode = _gait_ctrl.gait_mode
 	_sync_live_ik_and_skeleton(is_walking, is_airborne, phys_vx)
+	if _skeleton_rig != null:
+		_skeleton_rig.travel_state(visual_pose, _gait_mode)
 
 	# Single-Source 2D Affective State Engine (Valence x Arousal -> conflict-free Ears, Tail, Pupils & Piloerection!)
 	_affect_state = CatAffectSystem.evaluate(cat, visual_pose)
@@ -757,6 +750,11 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 
 	# Calm natural breathing (deeper soothing swell when purring — ZERO high-frequency pixel shaking!)
 	var breath := sin(_time * 1.75) * float(CatConfig.ANIMATION["breathing_amp"]) * (1.0 + _purr_amp * 0.65)
+	_pose_frame = _pose_ctrl.evaluate(dt, _time, visual_pose, _pose_elapsed, float(cat.get("state_timer", 5.0)), breath, _body_profile)
+	var dream_ear := float(_pose_frame.get("sleep_ear_twitch", 0.0))
+	if dream_ear > 0.01:
+		_ear_l_twitch = maxf(_ear_l_twitch, dream_ear * 0.75)
+		_ear_r_twitch = maxf(_ear_r_twitch, dream_ear * 0.45)
 	var body_mot := _gait_ctrl.compute_body_motion(_body_profile, phys_vx)
 	var hop_y: float = float(body_mot["vertical_offset"]) if (is_walking and not is_airborne and spd > 10.0) else 0.0
 
@@ -883,165 +881,137 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 	var target_h_pos := Vector2(3.5, -61.5 - (nlen - 1.0) * 12.0)
 	var target_h_rot := 0.0
 
-	match visual_pose:
-		"sleep", "cuddle_nap":
-			target_t_scale = Vector2(1.02 + breath * 1.4, 1.0 - breath * 0.8)
-			target_h_pos = Vector2(14.0, -18.0)
-			target_h_rot = 0.16
-		"sun_sprawl":
-			# Lazy side-lying basking sprawl ("侧躺摊大饼晒太阳") with cozy tilted head & deep ribcage breath!
-			target_t_scale = Vector2(1.02 + breath * 1.2, 1.0 + breath * 1.8)
-			target_h_pos = Vector2(26.5, -16.5)
-			target_h_rot = 0.34
-		"belly_roll", "belly_bask", "bunny_kick":
-			# Cozy supine belly-up sprawl: head rolls naturally upside-down with the torso (chin & face up, crown resting near ground)!
-			if _torso_pose_for(visual_pose) == "sun_sprawl":
+	if bool(_pose_frame.get("handled", false)):
+		target_t_scale = _pose_frame["t_scale"]
+		target_t_rot = float(_pose_frame["t_rot"])
+		target_h_pos = _pose_frame["h_pos"]
+		target_h_rot = float(_pose_frame["h_rot"])
+	else:
+		match visual_pose:
+			"sun_sprawl":
+				# Lazy side-lying basking sprawl ("侧躺摊大饼晒太阳") with cozy tilted head & deep ribcage breath!
 				target_t_scale = Vector2(1.02 + breath * 1.2, 1.0 + breath * 1.8)
 				target_h_pos = Vector2(26.5, -16.5)
-				target_h_rot = 0.42
-			elif visual_pose == "bunny_kick":
+				target_h_rot = 0.34
+			"bunny_kick":
 				var bk := sin(_time * 11.0)
 				target_t_scale = Vector2(1.0 + bk * 0.025, 1.0 - bk * 0.025)
 				target_h_pos = Vector2(26.5, -23.5 + bk * 0.8)
 				target_h_rot = 1.62 + bk * 0.07
-			else:
-				target_t_scale = Vector2(1.02 + breath, 0.98 + breath * 2.0)
-				target_h_pos = Vector2(27.5, -24.0)
-				target_h_rot = 1.98 + sin(_time * 1.6) * 0.06
-		"face_wash":
-			# Classic feline sitting face-wash grooming!
-			var wash := sin(_time * 3.0)
-			target_h_pos = Vector2(4.0 + wash * 1.8, -60.0 + absf(wash) * 2.0)
-			target_h_rot = 0.16 + wash * 0.12
-		"climb_wall", "climb_tree":
-			var cl := sin(_gait_phase)
-			target_t_scale = Vector2(0.97 - cl * 0.03, 1.02 + cl * 0.05)
-			target_t_rot = -0.04 + cl * 0.04
-			target_h_pos = Vector2(5.5, -67.0 + cl * 2.2)
-			target_h_rot = -0.34 + cl * 0.04
-		"head_pat":
-			target_t_scale = Vector2(1.06, 0.92 + breath)
-			target_h_pos = Vector2(5.0, -53.5 + sin(_time * 3.2) * 1.0)
-			target_h_rot = 0.06
-		"chin_scratch":
-			target_h_pos = Vector2(6.0, -63.0)
-			target_h_rot = -0.24 + sin(_time * 2.8) * 0.04
-		"yawn":
-			target_t_scale = Vector2(0.98, 1.04)
-			target_h_pos = Vector2(4.0, -63.0)
-			target_h_rot = -0.22
-		"sneeze":
-			var sn := sin(_time * 9.0)
-			target_h_pos = Vector2(8.0 + sn * 2.2, -57.5 + absf(sn) * 2.2)
-			target_h_rot = 0.20 * sn
-		"blep":
-			target_h_pos = Vector2(5.0, -61.0)
-			target_h_rot = 0.07
-		"scratch_ear":
-			target_t_rot = 0.10
-			target_h_pos = Vector2(4.0, -57.0 + sin(_time * 9.2) * 1.2)
-			target_h_rot = -0.24 + sin(_time * 9.2) * 0.05
-		"chase_tail":
-			# Target-Driven 5-Phase Causal Tail Chase (Spec Section 4.2: tracks actual live tail tip!)
-			var tc_ang := float(_tail_chase_state.get("head_angle", -0.28))
-			var tc_phase := str(_tail_chase_state.get("phase", "track"))
-			var lunge := -3.5 if tc_phase in ["reach", "catch"] else 0.0
-			target_t_rot = -0.06 + (-0.06 if tc_phase == "catch" else 0.0)
-			target_h_pos = Vector2(4.0 + lunge, -42.5)
-			target_h_rot = tc_ang
-		"loaf", "ride_vacuum":
-			target_t_scale = Vector2(1.0 + breath, 1.0 - breath * 0.5)
-			target_h_pos = Vector2(18.0, -37.0)
-		"stretch":
-			# Two-Stage Real Cat Stretch! Stage 1 (0..2.2s): downward-dog chest stretch -> Stage 2 (2.2s+): arched back + yawn!
-			if _pose_elapsed < 2.2:
-				target_t_scale = Vector2(1.08, 0.94)
-				target_t_rot = 0.12
-				target_h_pos = Vector2(26.0, -24.0)
-				target_h_rot = 0.10
-			else:
-				target_t_scale = Vector2(0.94, 1.12)
-				target_t_rot = -0.14
-				target_h_pos = Vector2(18.0, -48.0)
-				target_h_rot = -0.24
-		"walk", "celebrate_catch":
-			# Unified single gait phase shared by all 4 legs AND body spine/head motion (Audit A-02 fix!)
-			var w_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
-			target_t_scale = Vector2(1.0 + cos(w_ang) * 0.015 * _walk_blend, 1.0 - cos(w_ang) * 0.011 * _walk_blend)
-			target_t_rot = sin(w_ang) * 0.024 * _walk_blend
-			target_h_pos = Vector2(30.5 * tlen, -55.5 - leg_lift - (nlen - 1.0) * 6.5 + absf(sin(w_ang)) * 0.35 * _walk_blend)
-			target_h_rot = -0.05 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.78)
-		"run", "zoomies", "chase_mouse":
-			var r_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
-			var stretch_f := sin(r_ang) * _walk_blend
-			target_t_scale = Vector2(1.0 + stretch_f * 0.072, 1.0 - stretch_f * 0.052)
-			target_t_rot = cos(r_ang) * 0.068 * _walk_blend
-			target_h_pos = Vector2(32.5 * tlen, -54.0 - leg_lift - (nlen - 1.0) * 5.0 + cos(r_ang) * 0.8 * _walk_blend)
-			target_h_rot = -0.04 - target_t_rot * 0.48
-		"falling":
-			target_t_scale = Vector2(1.08, 0.92)
-			target_t_rot = -0.06
-			target_h_pos = Vector2(30.5 * tlen, -55.0 - leg_lift)
-			target_h_rot = 0.20
-		"scratch_post":
-			var rake := sin(_time * 7.2)
-			target_t_scale = Vector2(0.96, 1.05 + rake * 0.025)
-			target_h_pos = Vector2(6.0, -72.0 + rake * 1.6)
-			target_h_rot = -0.12
-		"eat", "drink_water":
-			# Dedicated 3-Phase Rhythmic Eating Animation: Dip & Bite (0..0.46s) -> Lift & Happy Chew (0.46..1.02s) -> Lick Lips (1.02..1.32s)
-			var cyc := fmod(_pose_elapsed, 1.32)
-			if cyc < 0.46:
-				var dip := sin((cyc / 0.46) * PI)
-				target_t_scale = Vector2(1.03 + dip * 0.02, 0.96 - dip * 0.03)
-				target_t_rot = 0.06 + dip * 0.04
-				target_h_pos = Vector2(29.0 + dip * 2.2, -19.5 + dip * 3.2)
-				target_h_rot = 0.46 + dip * 0.16
-			elif cyc < 1.02:
-				var chew := sin(_time * 13.0)
-				target_t_scale = Vector2(1.0 + breath * 0.8, 0.99 + chew * 0.014)
-				target_t_rot = 0.02
-				target_h_pos = Vector2(27.0, -25.0 + chew * 0.95)
-				target_h_rot = 0.25 + chew * 0.045
-			else:
-				var lick := sin(((cyc - 1.02) / 0.30) * PI)
-				target_t_scale = Vector2(1.0, 1.0)
-				target_h_pos = Vector2(27.5, -24.2 - lick * 1.2)
-				target_h_rot = 0.28 - lick * 0.06
-		"use_litter":
-			target_h_pos = Vector2(16.0, -42.0)
-			target_h_rot = 0.12 + sin(_time * 4.8) * 0.06
-		"watch_fish":
-			target_h_pos = Vector2(11.0, -56.0)
-			target_h_rot = sin(_time * 1.1) * 0.16
-		"play_yarn":
-			target_h_pos = Vector2(14.0, -52.0)
-			target_h_rot = 0.22 + sin(_time * 4.4) * 0.06
-		"stalk_mouse", "pounce_prep":
-			target_h_pos = Vector2(28.0, -29.0)
-			target_h_rot = 0.06
-		"groom":
-			target_h_pos = Vector2(8.0, -56.0 + sin(_time * 3.6) * 1.8)
-			target_h_rot = 0.18 + sin(_time * 3.6) * 0.08
-		"social_groom":
-			target_h_pos = Vector2(15.0, -52.0 + sin(_time * 4.2) * 2.2)
-			target_h_rot = 0.24 + sin(_time * 4.2) * 0.09
-		"box_tussle":
-			target_h_pos = Vector2(12.0, -56.0)
-			target_h_rot = sin(_time * 7.0) * 0.08
-		"picked_up":
-			target_h_pos = Vector2(0.0, -72.0)
-			target_h_rot = clampf(-_velocity.x * 0.0012, -0.30, 0.30)
-		"scared_hide":
-			target_h_pos = Vector2(21.0, -47.0)
-			target_h_rot = -0.08
-		"play_box":
-			target_h_pos = Vector2(0.0, -52.0 + sin(_time * 1.9) * 5.2)
-			target_h_rot = sin(_time * 1.3) * 0.08
-		_:
-			var to_c := cursor_local - position
-			if to_c.length() < 260.0:
-				target_h_rot = clampf(to_c.y * 0.0005, -0.14, 0.14)
+			"climb_wall", "climb_tree":
+				var cl := sin(_gait_phase)
+				target_t_scale = Vector2(0.97 - cl * 0.03, 1.02 + cl * 0.05)
+				target_t_rot = -0.04 + cl * 0.04
+				target_h_pos = Vector2(5.5, -67.0 + cl * 2.2)
+				target_h_rot = -0.34 + cl * 0.04
+			"head_pat":
+				target_t_scale = Vector2(1.06, 0.92 + breath)
+				target_h_pos = Vector2(5.0, -53.5 + sin(_time * 3.2) * 1.0)
+				target_h_rot = 0.06
+			"chin_scratch":
+				target_h_pos = Vector2(6.0, -63.0)
+				target_h_rot = -0.24 + sin(_time * 2.8) * 0.04
+			"yawn":
+				target_t_scale = Vector2(0.98, 1.04)
+				target_h_pos = Vector2(4.0, -63.0)
+				target_h_rot = -0.22
+			"sneeze":
+				var sn := sin(_time * 9.0)
+				target_h_pos = Vector2(8.0 + sn * 2.2, -57.5 + absf(sn) * 2.2)
+				target_h_rot = 0.20 * sn
+			"blep":
+				target_h_pos = Vector2(5.0, -61.0)
+				target_h_rot = 0.07
+			"scratch_ear":
+				target_t_rot = 0.10
+				target_h_pos = Vector2(4.0, -57.0 + sin(_time * 9.2) * 1.2)
+				target_h_rot = -0.24 + sin(_time * 9.2) * 0.05
+			"chase_tail":
+				# Target-Driven 5-Phase Causal Tail Chase (Spec Section 4.2: tracks actual live tail tip!)
+				var tc_ang := float(_tail_chase_state.get("head_angle", -0.28))
+				var tc_phase := str(_tail_chase_state.get("phase", "track"))
+				var lunge := -3.5 if tc_phase in ["reach", "catch"] else 0.0
+				target_t_rot = -0.06 + (-0.06 if tc_phase == "catch" else 0.0)
+				target_h_pos = Vector2(4.0 + lunge, -42.5)
+				target_h_rot = tc_ang
+			"loaf", "ride_vacuum":
+				target_t_scale = Vector2(1.0 + breath, 1.0 - breath * 0.5)
+				target_h_pos = Vector2(18.0, -37.0)
+			"walk", "celebrate_catch":
+				# Unified single gait phase shared by all 4 legs AND body spine/head motion (Audit A-02 fix!)
+				var w_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
+				target_t_scale = Vector2(1.0 + cos(w_ang) * 0.015 * _walk_blend, 1.0 - cos(w_ang) * 0.011 * _walk_blend)
+				target_t_rot = sin(w_ang) * 0.024 * _walk_blend
+				target_h_pos = Vector2(30.5 * tlen, -55.5 - leg_lift - (nlen - 1.0) * 6.5 + absf(sin(w_ang)) * 0.35 * _walk_blend)
+				target_h_rot = -0.05 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.78)
+			"run", "zoomies", "chase_mouse":
+				var r_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
+				var stretch_f := sin(r_ang) * _walk_blend
+				target_t_scale = Vector2(1.0 + stretch_f * 0.072, 1.0 - stretch_f * 0.052)
+				target_t_rot = cos(r_ang) * 0.068 * _walk_blend
+				target_h_pos = Vector2(32.5 * tlen, -54.0 - leg_lift - (nlen - 1.0) * 5.0 + cos(r_ang) * 0.8 * _walk_blend)
+				target_h_rot = -0.04 - target_t_rot * 0.48
+			"falling":
+				target_t_scale = Vector2(1.08, 0.92)
+				target_t_rot = -0.06
+				target_h_pos = Vector2(30.5 * tlen, -55.0 - leg_lift)
+				target_h_rot = 0.20
+			"scratch_post":
+				var rake := sin(_time * 7.2)
+				target_t_scale = Vector2(0.96, 1.05 + rake * 0.025)
+				target_h_pos = Vector2(6.0, -72.0 + rake * 1.6)
+				target_h_rot = -0.12
+			"eat", "drink_water":
+				# Dedicated 3-Phase Rhythmic Eating Animation: Dip & Bite (0..0.46s) -> Lift & Happy Chew (0.46..1.02s) -> Lick Lips (1.02..1.32s)
+				var cyc := fmod(_pose_elapsed, 1.32)
+				if cyc < 0.46:
+					var dip := sin((cyc / 0.46) * PI)
+					target_t_scale = Vector2(1.03 + dip * 0.02, 0.96 - dip * 0.03)
+					target_t_rot = 0.06 + dip * 0.04
+					target_h_pos = Vector2(29.0 + dip * 2.2, -19.5 + dip * 3.2)
+					target_h_rot = 0.46 + dip * 0.16
+				elif cyc < 1.02:
+					var chew := sin(_time * 13.0)
+					target_t_scale = Vector2(1.0 + breath * 0.8, 0.99 + chew * 0.014)
+					target_t_rot = 0.02
+					target_h_pos = Vector2(27.0, -25.0 + chew * 0.95)
+					target_h_rot = 0.25 + chew * 0.045
+				else:
+					var lick := sin(((cyc - 1.02) / 0.30) * PI)
+					target_t_scale = Vector2(1.0, 1.0)
+					target_h_pos = Vector2(27.5, -24.2 - lick * 1.2)
+					target_h_rot = 0.28 - lick * 0.06
+			"use_litter":
+				target_h_pos = Vector2(16.0, -42.0)
+				target_h_rot = 0.12 + sin(_time * 4.8) * 0.06
+			"watch_fish":
+				target_h_pos = Vector2(11.0, -56.0)
+				target_h_rot = sin(_time * 1.1) * 0.16
+			"play_yarn":
+				target_h_pos = Vector2(14.0, -52.0)
+				target_h_rot = 0.22 + sin(_time * 4.4) * 0.06
+			"stalk_mouse", "pounce_prep":
+				target_h_pos = Vector2(28.0, -29.0)
+				target_h_rot = 0.06
+			"social_groom":
+				target_h_pos = Vector2(15.0, -52.0 + sin(_time * 4.2) * 2.2)
+				target_h_rot = 0.24 + sin(_time * 4.2) * 0.09
+			"box_tussle":
+				target_h_pos = Vector2(12.0, -56.0)
+				target_h_rot = sin(_time * 7.0) * 0.08
+			"picked_up":
+				target_h_pos = Vector2(0.0, -72.0)
+				target_h_rot = clampf(-_velocity.x * 0.0012, -0.30, 0.30)
+			"scared_hide":
+				target_h_pos = Vector2(21.0, -47.0)
+				target_h_rot = -0.08
+			"play_box":
+				target_h_pos = Vector2(0.0, -52.0 + sin(_time * 1.9) * 5.2)
+				target_h_rot = sin(_time * 1.3) * 0.08
+			_:
+				var to_c := cursor_local - position
+				if to_c.length() < 260.0:
+					target_h_rot = clampf(to_c.y * 0.0005, -0.14, 0.14)
 
 	var k := clampf(dt * (16.0 if is_gallop else 12.0), 0.0, 1.0)
 	_torso_poly.scale = _torso_poly.scale.lerp(target_t_scale, k)
@@ -1345,8 +1315,10 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 				_draw_feline_leg(canvas, Vector2(6, -22), Vector2(13, -31), Vector2(18, -28), 5.0, 3.6, base, sock, out, true, false)
 			else:
 				var w := sin(_time * 2.1) * 2.8
-				_draw_feline_leg(canvas, Vector2(-21, -22), Vector2(-24, -31 + w * 0.4), Vector2(-19 + w * 0.3, -36 + w), 5.4, 3.7, base, sock, out, true, false)
-				_draw_feline_leg(canvas, Vector2(6, -22), Vector2(7, -31 - w * 0.4), Vector2(10 - w * 0.3, -35 - w), 5.0, 3.6, base, sock, out, true, false)
+				var bu0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-21, -22), Vector2(-24, -31 + w * 0.4), Vector2(-19 + w * 0.3, -36 + w)))
+				var bu1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(6, -22), Vector2(7, -31 - w * 0.4), Vector2(10 - w * 0.3, -35 - w)))
+				_draw_digitigrade_leg(canvas, bu0, [5.4, 4.6, 4.0, 3.5], base, sock, out, 0.4, false)
+				_draw_digitigrade_leg(canvas, bu1, [5.0, 4.4, 3.8, 3.4], base, sock, out, 0.4, false)
 		"upright_scratch":
 			var rake := sin(_time * 7.2 + PI) * 8.5
 			_draw_feline_leg(canvas, Vector2(-14, -18), Vector2(-18, -10), Vector2(-15, -6), 6.6, 4.0, base, sock, out, false, false)
@@ -1359,15 +1331,21 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 			_draw_feline_leg(canvas, Vector2(-20, -19), Vector2(-23, -11), Vector2(-20, -6), 6.2, 3.9, base, sock, out, false, false)
 			_draw_feline_leg(canvas, Vector2(18, -19), Vector2(20, -11), Vector2(20, -6), 5.5, 3.8, base, sock, out, false, false)
 		"sit":
-			# Sleek Bastet-style separated far hind paw AND far front leg smoothly blended via CatLimbBlender!
+			# Sleek Bastet-style separated far hind paw AND far front leg smoothly blended + turnaround footwork lifts!
 			var sw_f: float = float(_body_profile.get("sit_slender", 1.0))
-			var s0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-16.0 * sw_f, -14.0), Vector2(-20.0 * sw_f, -9.0), Vector2(-19.0 * sw_f, -6.0)))
-			var s1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(15.5 * sw_f, -27.0), Vector2(17.5 * sw_f, -15.0), Vector2(17.5 * sw_f, -6.0)))
+			var hl_t := float(_turn_frame.get("hind_step_lift", 0.0))
+			var fl_t := float(_turn_frame.get("front_step_lift", 0.0))
+			var s0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-16.0 * sw_f, -14.0), Vector2(-20.0 * sw_f, -9.0 - hl_t * 0.4), Vector2(-19.0 * sw_f, -6.0 - hl_t)))
+			var s1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(15.5 * sw_f, -27.0), Vector2(17.5 * sw_f, -15.0 - fl_t * 0.4), Vector2(17.5 * sw_f, -6.0 - fl_t)))
 			_draw_digitigrade_leg(canvas, s0, [5.4, 4.6, 4.0, 3.6], base, sock, out, 0.0, false)
 			_draw_digitigrade_leg(canvas, s1, [5.4, 4.6, 4.0, 3.6], base, sock, out, 0.0, false)
 		"stretch":
-			_draw_feline_leg(canvas, Vector2(-21, -30), Vector2(-25, -17), Vector2(-23, -7), 6.8, 4.0, base, sock, out, false, false)
-			_draw_feline_leg(canvas, Vector2(20, -16), Vector2(31, -10), Vector2(42, -7), 5.2, 3.8, base, sock, out, false, false)
+			var f_ext := float(_pose_frame.get("stretch_fore_ext", 0.8))
+			var h_ext := float(_pose_frame.get("stretch_hind_ext", 0.0))
+			var st0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-21, -30), Vector2(-25 - h_ext * 6.0, -17), Vector2(-23 - h_ext * 12.0, -7 - h_ext * 2.0)))
+			var st1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(20, -16), Vector2(26 + f_ext * 7.0, -10), Vector2(32 + f_ext * 12.0, -7)))
+			_draw_digitigrade_leg(canvas, st0, [6.2, 5.2, 4.2, 3.7], base, sock, out, 0.0, false)
+			_draw_digitigrade_leg(canvas, st1, [5.2, 4.4, 3.8, 3.5], base, sock, out, 0.0, false)
 		"stalk":
 			_draw_feline_leg(canvas, Vector2(-23, -21), Vector2(-27, -12), Vector2(-24, -6), 6.6, 3.9, base, sock, out, false, false)
 			_draw_feline_leg(canvas, Vector2(21, -19), Vector2(26, -11), Vector2(30, -6), 5.4, 3.8, base, sock, out, false, false)
@@ -1428,8 +1406,10 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 				_draw_feline_leg(canvas, Vector2(1, -18), Vector2(9, -29), Vector2(15, -26), 5.2, 3.7, base, belly, out, true, true)
 			else:
 				var w := sin(_time * 2.1 + PI) * 2.8
-				_draw_feline_leg(canvas, Vector2(-13, -18), Vector2(-15, -28 + w * 0.4), Vector2(-11 + w * 0.3, -33 + w), 5.6, 3.8, base, belly, out, true, true)
-				_draw_feline_leg(canvas, Vector2(-1, -18), Vector2(0, -28 - w * 0.4), Vector2(4 - w * 0.3, -32 - w), 5.2, 3.7, base, belly, out, true, true)
+				var bu2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-13, -18), Vector2(-15, -28 + w * 0.4), Vector2(-11 + w * 0.3, -33 + w)))
+				var bu3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(-1, -18), Vector2(0, -28 - w * 0.4), Vector2(4 - w * 0.3, -32 - w)))
+				_draw_digitigrade_leg(canvas, bu2, [5.6, 4.8, 4.1, 3.6], base, belly, out, 0.4, true)
+				_draw_digitigrade_leg(canvas, bu3, [5.2, 4.5, 3.9, 3.5], base, belly, out, 0.4, true)
 
 		"upright_scratch":
 			var rake := sin(_time * 7.2) * 8.5
@@ -1451,16 +1431,19 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 			var haunch := _ellipse_points(Vector2(-10, -13), 13.5, 10.2, 18)
 			canvas.draw_colored_polygon(haunch, base)
 			canvas.draw_arc(Vector2(-10, -13), 11.5, PI * 0.62, PI * 1.48, 12, out, 2.1, true)
+			var hl_n := float(_turn_frame.get("hind_step_lift", 0.0))
+			var fl_n := float(_turn_frame.get("front_step_lift", 0.0))
 			if visual_pose == "scratch_ear":
 				var sc := sin(_time * 9.2) * 3.5
 				_draw_feline_leg(canvas, Vector2(-8, -16), Vector2(-4, -34 + sc * 0.5), Vector2(1, -48 + sc), 6.2, 4.0, base, belly, out, true, true)
 			else:
-				_draw_feline_leg(canvas, Vector2(-11, -9), Vector2(-7, -4.5), Vector2(-4, -2.5), 5.4, 4.0, base, belly, out, false, true)
+				var sn2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-11, -9), Vector2(-7, -4.5 - hl_n * 0.3), Vector2(-4, -2.5 - hl_n * 0.6)))
+				_draw_digitigrade_leg(canvas, sn2, [5.4, 4.8, 4.2, 3.7], base, belly, out, 0.0, true)
 
 			if visual_pose == "groom" or visual_pose == "face_wash":
-				var wa := _time * 3.0
-				var paw_p := Vector2(12.0 + cos(wa) * 5.2, -54.0 + sin(wa) * 6.0)
-				_draw_feline_leg(canvas, Vector2(7, -34), Vector2(17, -44 + sin(wa) * 2.2), paw_p, 5.4, 3.8, base, belly, out, true, true)
+				var elb_w: Vector2 = _pose_frame.get("wash_elbow_pos", Vector2(17.0, -44.0))
+				var paw_w: Vector2 = _pose_frame.get("wash_paw_pos", Vector2(12.0, -54.0))
+				_draw_feline_leg(canvas, Vector2(7, -34), elb_w, paw_w, 5.4, 3.8, base, belly, out, true, true)
 			elif visual_pose == "watch_fish":
 				var tap := maxf(0.0, sin(_time * 2.5))
 				if tap > 0.3:
@@ -1480,7 +1463,8 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 				var kn := absf(sin(_time * 3.2)) * 5.0
 				_draw_feline_leg(canvas, Vector2(6, -28), Vector2(8, -15 - kn), Vector2(10, -3 - kn), 5.8, 4.1, base, belly, out, false, true)
 			else:
-				_draw_feline_leg(canvas, Vector2(6, -28), Vector2(7, -15), Vector2(7, -2), 5.8, 4.1, base, belly, out, false, true)
+				var sn3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(6, -28), Vector2(7, -15 - fl_n * 0.4), Vector2(7, -2 - fl_n)))
+				_draw_digitigrade_leg(canvas, sn3, [5.8, 5.0, 4.3, 3.8], base, belly, out, 0.0, true)
 
 		"loaf":
 			for px: float in [8.0, 20.0]:
@@ -1489,13 +1473,18 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 				canvas.draw_arc(Vector2(px, -4.5), 5.6, -0.1 * PI, 1.05 * PI, 10, out, 2.0, true)
 
 		"sleep":
-			var paw := _ellipse_points(Vector2(19, -5.5), 7.2, 4.2, 12)
+			var p_tw := float(_pose_frame.get("sleep_paw_twitch", 0.0)) * 2.4
+			var paw := _ellipse_points(Vector2(19.0 + p_tw * 0.6, -5.5 - p_tw), 7.2, 4.2, 12)
 			canvas.draw_colored_polygon(paw, belly)
 			canvas.draw_polyline(paw + PackedVector2Array([paw[0]]), out, 2.0, true)
 
 		"stretch":
-			_draw_feline_leg(canvas, Vector2(-10, -32), Vector2(-12, -16), Vector2(-10, -2), 7.4, 4.3, base, belly, out, false, true)
-			_draw_feline_leg(canvas, Vector2(10, -17), Vector2(21, -9), Vector2(32, -2), 5.6, 4.0, base, belly, out, false, true)
+			var nf_ext := float(_pose_frame.get("stretch_fore_ext", 0.8))
+			var nh_ext := float(_pose_frame.get("stretch_hind_ext", 0.0))
+			var st2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-10, -32), Vector2(-12 - nh_ext * 6.5, -16), Vector2(-10 - nh_ext * 13.0, -2 - nh_ext * 2.0)))
+			var st3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(10, -17), Vector2(16 + nf_ext * 7.5, -9), Vector2(22 + nf_ext * 12.5, -2)))
+			_draw_digitigrade_leg(canvas, st2, [6.8, 5.6, 4.4, 3.8], base, belly, out, 0.0, true)
+			_draw_digitigrade_leg(canvas, st3, [5.6, 4.8, 4.1, 3.7], base, belly, out, 0.0, true)
 
 		"stalk":
 			_draw_feline_leg(canvas, Vector2(-11, -20), Vector2(-14, -10), Vector2(-10, -2), 7.2, 4.1, base, belly, out, false, true)
@@ -1883,11 +1872,12 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 		canvas.draw_colored_polygon(_ellipse_points(Vector2(-13.8, 6.8) + p25, 3.9, 2.1, 12), Color(1.0, 0.55, 0.68, blush_a))
 		canvas.draw_colored_polygon(_ellipse_points(Vector2(13.8, 6.8) + p25, 3.9, 2.1, 12), Color(1.0, 0.55, 0.68, blush_a))
 
-	# 18 Distinct Eye Expressions (with 2.5D foreshortening + dreamy sun_sprawl + dynamic pupil dilation!)
-	var is_sleep := visual_pose in ["sleep", "cuddle_nap"]
-	var is_dreamy := visual_pose == "sun_sprawl"
+	# 18 Distinct Eye Expressions (with 2.5D foreshortening + multi-stage drowsy Sleep lie_down/wake_up + dynamic pupil dilation!)
+	var sleep_eye_open := float(_pose_frame.get("eye_open_mult", 0.0)) if visual_pose in ["sleep", "cuddle_nap"] else 1.0
+	var is_sleep := visual_pose in ["sleep", "cuddle_nap"] and sleep_eye_open < 0.18
+	var is_dreamy := visual_pose == "sun_sprawl" or (visual_pose in ["sleep", "cuddle_nap"] and sleep_eye_open >= 0.18)
 	var is_happy := visual_pose in ["celebrate_catch", "knead", "groom", "face_wash", "social_groom", "eat", "drink_water", "head_pat", "belly_roll", "belly_bask", "chin_scratch"]
-	var is_yawn_now := (visual_pose == "yawn") or (visual_pose == "stretch" and _pose_elapsed >= 2.2)
+	var is_yawn_now := (visual_pose == "yawn") or bool(_pose_frame.get("stretch_yawn", false))
 	var is_squint_gt := visual_pose in ["use_litter", "scratch_post", "climb_wall", "climb_tree", "sneeze", "scratch_ear"] or is_yawn_now
 	var is_embarrassed := visual_pose == "miss_embarrassed"
 	var is_dizzy := is_sick
@@ -1953,7 +1943,7 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 11.4) + nc, 4.8, 4.4, 14), Color("#F43F5E"))
 		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 13.5) + nc, 3.0, 1.9, 10), Color("#FDA4AF"))
 		canvas.draw_polyline(_ellipse_points(Vector2(0, 11.4) + nc, 4.8, 4.4, 14), mouth_col, 1.3, true)
-	elif visual_pose == "blep" or (visual_pose == "belly_bask" and sin(_time * 0.8) > 0.2):
+	elif visual_pose == "blep" or bool(_pose_frame.get("wash_licking", false)) or (visual_pose == "belly_bask" and sin(_time * 0.8) > 0.2):
 		canvas.draw_arc(Vector2(-2.2, 9.2) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
 		canvas.draw_arc(Vector2(2.2, 9.2) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
 		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 11.8) + nc, 2.6, 2.9, 10), Color("#FB7185"))
@@ -2285,14 +2275,17 @@ func _draw_motion_debug(canvas: Node2D, show_all: bool = true) -> void:
 		var b_err := _skeleton_rig.last_max_bone_len_err if _skeleton_rig != null else 0.0
 		var slip_px := _foot_placement.last_max_stance_slip_px
 		var flight_tag := " FLIGHT!" if (_gait_mode == "gallop" and st_cnt == 0 and _walk_blend > 0.4) else ""
-		var dbg_txt := "%s | %s (%d-PAW%s) | SLIP:%.2fpx | BERR:%.2fpx | M:%d%%" % [
-			visual_pose, _gait_mode.to_upper(), st_cnt, flight_tag, slip_px, b_err, morph_pct
+		var anim_st := _skeleton_rig.get_active_anim_state() if _skeleton_rig != null else "idle"
+		var stg_tag := " STG:%s" % str(_pose_frame.get("stage", "")) if bool(_pose_frame.get("handled", false)) else (" TURN:%s" % str(_turn_frame.get("stage", "")) if bool(_turn_frame.get("is_turning", false)) else "")
+		var dbg_txt := "%s | %s (%d-PAW%s) | SLIP:%.2fpx | BERR:%.2fpx | M:%d%%%s" % [
+			visual_pose, _gait_mode.to_upper(), st_cnt, flight_tag, slip_px, b_err, morph_pct, stg_tag
 		]
-		var aff_txt := "V:%+.2f A:%.2f | EAR:%s | TAIL:%s | LAYER:IK+AFFECT" % [
+		var aff_txt := "V:%+.2f A:%.2f | EAR:%s | TAIL:%s | ANIM:%s" % [
 			float(_affect_state.get("valence", 0.5)),
 			float(_affect_state.get("arousal", 0.4)),
 			str(_affect_state.get("ear_mode", "forward")),
-			str(_affect_state.get("tail_mode", "neutral"))
+			str(_affect_state.get("tail_mode", "neutral")),
+			anim_st
 		]
 		var w1 := font.get_string_size(dbg_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
 		var w2 := font.get_string_size(aff_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 9).x

@@ -106,13 +106,17 @@ func _build_sibling_ik_targets() -> void:
 		ik_targets_root.add_child(m)
 		leg_targets.append(m)
 
+var _anim_playback: AnimationNodeStateMachinePlayback = null
+var _current_anim_state: String = "idle"
+
 func _build_animation_nodes() -> void:
 	anim_player = AnimationPlayer.new()
 	anim_player.name = "AnimationPlayer"
 	add_child(anim_player)
 
+	var states := ["idle", "walk", "trot", "gallop", "sit", "sleep", "belly_up", "stretch", "wash_face"]
 	var lib := AnimationLibrary.new()
-	for anim_name in ["idle", "walk", "trot", "gallop", "sit", "sleep"]:
+	for anim_name in states:
 		var anim := Animation.new()
 		anim.length = 1.0
 		anim.loop_mode = Animation.LOOP_LINEAR
@@ -122,14 +126,57 @@ func _build_animation_nodes() -> void:
 	anim_tree = AnimationTree.new()
 	anim_tree.name = "AnimationTree"
 	var sm := AnimationNodeStateMachine.new()
-	for st_name in ["idle", "walk", "trot", "gallop", "sit", "sleep"]:
+	for st_name in states:
 		var node := AnimationNodeAnimation.new()
 		node.animation = st_name
 		sm.add_node(st_name, node)
+	# Connect smooth xfade transitions between canonical postures (never call AnimationPlayer.play() while active!)
+	for a in states:
+		for b in states:
+			if a != b:
+				var tr := AnimationNodeStateMachineTransition.new()
+				tr.xfade_time = 0.25
+				sm.add_transition(a, b, tr)
+	var start_tr := AnimationNodeStateMachineTransition.new()
+	start_tr.advance_mode = AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO
+	sm.add_transition("Start", "idle", start_tr)
+
 	anim_tree.tree_root = sm
-	anim_tree.active = false # Activated cleanly when clip layers are authored in Sprint 3
 	add_child(anim_tree)
 	anim_tree.anim_player = anim_tree.get_path_to(anim_player)
+	anim_tree.active = true
+	_anim_playback = anim_tree.get("parameters/playback") as AnimationNodeStateMachinePlayback
+	if _anim_playback != null:
+		_anim_playback.start("idle")
+
+## Smoothly travels AnimationTree StateMachine to canonical animation layer without ever calling AnimationPlayer.play()!
+func travel_state(visual_pose: String, gait_mode: String = "walk") -> void:
+	var target := "idle"
+	match visual_pose:
+		"walk", "celebrate_catch":
+			target = "trot" if gait_mode == "trot" else ("gallop" if gait_mode == "gallop" else "walk")
+		"run", "zoomies", "chase_mouse":
+			target = "gallop" if gait_mode == "gallop" else "trot"
+		"sleep", "cuddle_nap":
+			target = "sleep"
+		"belly_roll", "belly_bask", "bunny_kick":
+			target = "belly_up"
+		"stretch":
+			target = "stretch"
+		"face_wash", "groom":
+			target = "wash_face"
+		"sit", "loaf", "blep", "yawn", "head_pat", "chin_scratch", "knead":
+			target = "sit"
+		_:
+			target = "idle"
+	if target == _current_anim_state:
+		return
+	_current_anim_state = target
+	if _anim_playback != null:
+		_anim_playback.travel(target)
+
+func get_active_anim_state() -> String:
+	return _current_anim_state
 
 ## Single Authoritative Bone Pose Output Exit (writes Bone2D transforms & sibling IKTargets cleanly!)
 func sync_pose(
