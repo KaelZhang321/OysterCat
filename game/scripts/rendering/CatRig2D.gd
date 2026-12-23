@@ -699,8 +699,7 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		if _skeleton_rig != null:
 			CatIKController.sync_skeleton_two_bone_ik_flip(_skeleton_rig.skeleton, _visual_facing_sign < 0.0)
 		trigger_squash_impulse(Vector2(1.05, -0.85))
-		for ti in range(1, _tail_vels.size()):
-			_tail_vels[ti].x += 105.0 * (float(ti) / 6.0)
+		_tail_ctrl.apply_turn_impulse(1.0)
 
 	# Delegate locomotion timing to unified CatGaitController + keep legacy mirror fields synced
 	var is_gallop := visual_pose in ["run", "zoomies", "chase_mouse"]
@@ -1093,11 +1092,12 @@ static func compute_interpolated_pos(cat: Dictionary, floor_y: float, alpha: flo
 func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: float = 0.0) -> void:
 	if is_walking and not is_airborne:
 		_foot_placement.begin_frame()
+		var max_reach_dx := maxf(24.0, _gait_ctrl.cycle_length_for(_body_profile) * 0.56)
 		for i in range(4):
 			var raw_ev := _eval_hildebrand_foot(i)
 			var hip := _hip_pos_for(i)
 			var ev := _foot_placement.evaluate_locked_foot(
-				i, raw_ev, hip, position.x, _visual_facing_sign, lifecycle_scale, phys_vx, _walk_blend, 22.0
+				i, raw_ev, hip, position.x, _visual_facing_sign, lifecycle_scale, phys_vx, _walk_blend, max_reach_dx
 			)
 			var local_p: Vector2 = ev["pos"]
 			_foot_wx[i] = float(ev["world_x"])
@@ -1110,6 +1110,17 @@ func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: fl
 			_debug_leg_chains[i] = _limb_blender.blend_chain(i, raw_chain)
 	else:
 		_foot_placement.reset()
+		if _torso_pose_for(visual_pose) == "walk" and visual_pose != "falling":
+			for i in range(4):
+				var rest_ev := _eval_hildebrand_foot(i)
+				var hip := _hip_pos_for(i)
+				var rest_chain: Array[Vector2]
+				if i == 0 or i == 2:
+					rest_chain = CatGaitController.solve_hind_3seg_bio(hip, rest_ev["pos"], 0.5, -1.0, i < 2, appearance_config)
+				else:
+					rest_chain = CatGaitController.solve_front_3seg_bio(hip, rest_ev["pos"], 0.5, -1.0, i < 2, appearance_config)
+				_debug_leg_chains[i] = _limb_blender.blend_chain(i, rest_chain)
+				_debug_leg_stance[i] = true
 
 	if _skeleton_rig != null:
 		var tlen: float = float(_body_profile.get("torso_len", 1.0))
@@ -1242,6 +1253,14 @@ func _draw_feline_leg(
 	show_beans: bool = false,
 	seamless_top: bool = true
 ) -> void:
+	if canvas != _desk_node and _limb_blender != null:
+		var leg_idx := (3 if hip.x > 0.0 else 2) if seamless_top else (1 if hip.x > 4.0 else 0)
+		var blended := _limb_blender.blend_chain(leg_idx, CatLimbBlender.promote_3pt_to_4pt(hip, knee, ankle))
+		if leg_idx >= 0 and leg_idx < _debug_leg_chains.size():
+			_debug_leg_chains[leg_idx] = blended
+		hip = blended[0]
+		knee = blended[2]
+		ankle = blended[3]
 	var is_cyber := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
 	var w_h := w_hip * 0.78
 	var w_a := w_ankle * 0.84
