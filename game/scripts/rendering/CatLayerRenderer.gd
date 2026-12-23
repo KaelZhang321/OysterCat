@@ -191,8 +191,10 @@ static func draw_organic_neck_bridge(
 	is_upright: bool
 ) -> void:
 	var base_c := Color(str(coat.get("base_color", "#F59E42")))
+	var shade_c := Color(str(coat.get("shade_color", "#D97706")))
 	var belly_c := Color(str(coat.get("belly_color", "#FFF6EB")))
 	var pri_c := Color(str(coat.get("pattern_primary_color", "#C45D14")))
+	var sec_c := Color(str(coat.get("pattern_secondary_color", "#FFFFFF")))
 	var pat_type := str(coat.get("pattern_type", "solid"))
 
 	var axis := head_pos - torso_anchor
@@ -201,36 +203,50 @@ static func draw_organic_neck_bridge(
 		return
 	var dir := axis / dist
 	var perp := Vector2(-dir.y, dir.x)
-	# Ensure perp.x <= 0 points toward nape (back/top) and -perp points toward throat/chest (front/bottom)
 	if not is_upright and perp.y > 0.0:
 		perp = -perp
 
-	var t_nape := torso_anchor + perp * neck_w_torso
-	var t_throat := torso_anchor - perp * neck_w_torso
-	var head_base := head_pos - dir * 3.0 + Vector2(0.0, 6.0).rotated(head_rot) * 0.35
-	var h_nape := head_base + perp * neck_w_head
-	var h_throat := head_base - perp * neck_w_head
-	var mid_nape := t_nape.lerp(h_nape, 0.5) - perp * 1.2
-	var mid_throat := t_throat.lerp(h_throat, 0.5) - perp * 1.4
+	var t_nape := torso_anchor + perp * (neck_w_torso * 1.06)
+	var t_throat := torso_anchor - perp * (neck_w_torso * 1.06)
+	var head_base := head_pos - dir * 2.5 + Vector2(0.0, 5.5).rotated(head_rot) * 0.35
+	var h_nape := head_base + perp * (neck_w_head * 1.04)
+	var h_throat := head_base - perp * (neck_w_head * 1.04)
+	var mid_nape := t_nape.lerp(h_nape, 0.5) - perp * 1.0
+	var mid_throat := t_throat.lerp(h_throat, 0.5) - perp * 1.2
 
 	var poly := PackedVector2Array([t_nape, mid_nape, h_nape, h_throat, mid_throat, t_throat])
 	var neck_fill := pri_c if (pat_type == "tuxedo" and not is_upright) else base_c
 	canvas.draw_colored_polygon(poly, neck_fill)
-	# Soft rounded fur overlap inside both torso & skull so zero gap ever appears at any rotation!
-	canvas.draw_colored_polygon(ellipse_points(torso_anchor, neck_w_torso * 1.05, neck_w_torso * 0.85, 14), neck_fill)
-	canvas.draw_colored_polygon(ellipse_points(head_base, neck_w_head * 0.96, neck_w_head * 0.78, 14), base_c if pat_type != "tuxedo" else belly_c)
+	# Generous fur overlap masks torso's closed outline seam & blends skull base into shoulder!
+	canvas.draw_colored_polygon(ellipse_points(torso_anchor, neck_w_torso * 1.18, neck_w_torso * 0.96, 16), neck_fill)
+	canvas.draw_colored_polygon(ellipse_points(head_base, neck_w_head * 1.08, neck_w_head * 0.88, 16), base_c if pat_type != "tuxedo" else belly_c)
+	# Soft volumetric under-throat shade matching cat_coat.gdshader depth
+	var throat_mid := t_throat.lerp(h_throat, 0.48) + perp * (neck_w_head * 0.22)
+	canvas.draw_colored_polygon(ellipse_points(throat_mid, neck_w_head * 0.72, neck_w_head * 0.42, 12), Color(shade_c.r, shade_c.g, shade_c.b, 0.22))
 
-	# Plush front throat/chest ruff flowing continuously from chin into chest!
+	# Full 6-pattern coat continuity across neck & plush chest ruff!
 	if not is_cyber:
-		var ruff_c := belly_c if pat_type in ["tuxedo", "tabby", "calico", "spotted"] else base_c.lightened(0.06)
-		var ruff_p := t_throat.lerp(h_throat, 0.45) + perp * (neck_w_torso * 0.35)
-		canvas.draw_colored_polygon(ellipse_points(ruff_p, neck_w_head * 0.65, neck_w_head * 0.52, 12), Color(ruff_c.r, ruff_c.g, ruff_c.b, 0.82))
+		var ruff_c := belly_c if pat_type in ["tuxedo", "tabby", "calico", "spotted"] else base_c.lightened(0.05)
+		var ruff_p := t_throat.lerp(h_throat, 0.46) + perp * (neck_w_torso * 0.36)
+		canvas.draw_colored_polygon(ellipse_points(ruff_p, neck_w_head * 0.68, neck_w_head * 0.54, 12), Color(ruff_c.r, ruff_c.g, ruff_c.b, 0.82))
 		if pat_type == "tabby":
-			canvas.draw_line(mid_nape.lerp(mid_throat, 0.15), mid_nape.lerp(mid_throat, 0.55), Color(pri_c.r, pri_c.g, pri_c.b, 0.55), 1.6, true)
+			var n_stripe := Color(pri_c.r, pri_c.g, pri_c.b, 0.56)
+			canvas.draw_line(t_nape.lerp(h_nape, 0.34), t_nape.lerp(t_throat, 0.48).lerp(h_throat, 0.34), n_stripe, 1.6, true)
+			canvas.draw_line(t_nape.lerp(h_nape, 0.66), t_nape.lerp(t_throat, 0.44).lerp(h_throat, 0.66), n_stripe, 1.5, true)
+		elif pat_type == "spotted":
+			var sp_pt := mid_nape.lerp(mid_throat, 0.30)
+			canvas.draw_circle(sp_pt, 2.0, Color(pri_c.r, pri_c.g, pri_c.b, 0.68))
+			canvas.draw_circle(sp_pt, 0.9, Color(sec_c.r, sec_c.g, sec_c.b, 0.48))
+		elif pat_type == "calico":
+			canvas.draw_colored_polygon(ellipse_points(mid_nape.lerp(mid_throat, 0.32), neck_w_head * 0.42, neck_w_head * 0.30, 10), Color(pri_c.r, pri_c.g, pri_c.b, 0.72))
+		elif pat_type == "siamese":
+			canvas.draw_colored_polygon(ellipse_points(mid_nape.lerp(mid_throat, 0.25), neck_w_head * 0.58, neck_w_head * 0.36, 12), Color(sec_c.r, sec_c.g, sec_c.b, 0.24))
+		elif pat_type == "starlight":
+			canvas.draw_circle(mid_nape.lerp(mid_throat, 0.35), 1.0, Color(sec_c.r, sec_c.g, sec_c.b, 0.75))
 
-	# Stroke ONLY the outer nape & throat contours (never a horizontal cut across the throat!)
-	var soft_out := Color("#2F3B57", 0.52) if is_cyber else base_c.darkened(0.45).lerp(outline, 0.45)
-	var sw := 0.95 if is_cyber else 1.25
+	# Soft outer nape & throat contours only (zero harsh shadow-puppet tube line!)
+	var soft_out := Color("#2F3B57", 0.46) if is_cyber else base_c.darkened(0.42).lerp(outline, 0.38)
+	var sw := 0.80 if is_cyber else 0.98
 	canvas.draw_polyline(PackedVector2Array([t_nape, mid_nape, h_nape]), soft_out, sw, true)
 	canvas.draw_polyline(PackedVector2Array([t_throat, mid_throat, h_throat]), soft_out, sw, true)
 
@@ -275,24 +291,65 @@ static func draw_feline_leg(
 	pad_color: Color,
 	is_cyber: bool,
 	show_beans: bool = false,
-	seamless_top: bool = true
+	seamless_top: bool = true,
+	coat: Dictionary = {},
+	is_far: bool = false
 ) -> void:
 	var w_h := w_hip * 0.78
 	var w_a := w_ankle * 0.84
 	var w_mid := (w_h + w_a) * 0.52
-	var stroke := 0.0 if is_cyber else 0.95
+	var stroke := 0.0 if is_cyber else 0.82
+	var eff_outline := fill_color.darkened(0.45).lerp(outline, 0.48)
+	var pat_type := str(coat.get("pattern_type", "solid"))
+	var pri_col := Color(str(coat.get("pattern_primary_color", "#C45D14")))
+	var sec_col := Color(str(coat.get("pattern_secondary_color", "#FFFFFF")))
+	if is_far:
+		pri_col = pri_col.darkened(0.14)
+		sec_col = sec_col.darkened(0.12)
+
+	var upper_fill := fill_color
+	var lower_sock := sock_color
+	if pat_type == "tuxedo":
+		upper_fill = pri_col
+		lower_sock = Color("#F8FAFC").darkened(0.10 if is_far else 0.0)
+	elif pat_type == "siamese":
+		lower_sock = pri_col.lerp(fill_color, 0.25)
+
 	var paw_tip := ankle + Vector2(1.8, 0.7)
 	var sock_start := knee.lerp(ankle, 0.55)
 
 	if stroke > 0.01:
-		draw_tapered_segment(canvas, hip, knee, w_h + stroke, w_mid + stroke, outline, not seamless_top, true)
-		draw_tapered_segment(canvas, knee, ankle, w_mid + stroke, w_a + stroke, outline, true, true)
-		canvas.draw_colored_polygon(ellipse_points(paw_tip, w_a + stroke + 0.8, w_a * 0.76 + stroke, 12), outline)
+		if not seamless_top:
+			draw_tapered_segment(canvas, hip, knee, w_h + stroke, w_mid + stroke, eff_outline, true, true)
+		else:
+			var mid_hk := hip.lerp(knee, 0.52)
+			draw_tapered_segment(canvas, mid_hk, knee, lerpf(w_h, w_mid, 0.52) + stroke, w_mid + stroke, eff_outline, false, true)
+		draw_tapered_segment(canvas, knee, ankle, w_mid + stroke, w_a + stroke, eff_outline, true, true)
+		canvas.draw_colored_polygon(ellipse_points(paw_tip, w_a + stroke + 0.8, w_a * 0.76 + stroke, 12), eff_outline)
 
-	draw_tapered_segment(canvas, hip, knee, w_h, w_mid, fill_color, true, true)
-	draw_tapered_segment(canvas, knee, sock_start, w_mid, (w_mid + w_a) * 0.5, fill_color, true, true)
-	draw_tapered_segment(canvas, sock_start, ankle, (w_mid + w_a) * 0.5, w_a, sock_color, true, true)
-	canvas.draw_colored_polygon(ellipse_points(paw_tip, w_a + 0.9, w_a * 0.76, 12), sock_color)
+	if seamless_top:
+		canvas.draw_colored_polygon(ellipse_points(hip, w_h * 1.45, w_h * 1.22, 14), upper_fill.lerp(fill_color, 0.35))
+	draw_tapered_segment(canvas, hip, knee, w_h, w_mid, upper_fill, true, true)
+	draw_tapered_segment(canvas, knee, sock_start, w_mid, (w_mid + w_a) * 0.5, upper_fill.lerp(lower_sock, 0.30 if pat_type == "siamese" else 0.0), true, true)
+	draw_tapered_segment(canvas, sock_start, ankle, (w_mid + w_a) * 0.5, w_a, lower_sock, true, true)
+
+	if pat_type == "tabby":
+		var band_col := Color(pri_col.r, pri_col.g, pri_col.b, 0.60)
+		var sd := (knee - hip).normalized()
+		if sd.length_squared() > 0.01:
+			var perp := Vector2(-sd.y, sd.x)
+			var mid := hip.lerp(knee, 0.52)
+			canvas.draw_line(mid - perp * (w_mid * 0.82), mid + perp * (w_mid * 0.82), band_col, 1.5, true)
+	elif pat_type == "spotted":
+		var sp_pt := hip.lerp(knee, 0.48)
+		canvas.draw_circle(sp_pt, 1.75, Color(pri_col.r, pri_col.g, pri_col.b, 0.70))
+		canvas.draw_circle(sp_pt, 0.8, Color(sec_col.r, sec_col.g, sec_col.b, 0.45))
+	elif pat_type == "calico" and not is_far:
+		canvas.draw_colored_polygon(ellipse_points(hip.lerp(knee, 0.35), w_h * 0.72, w_h * 0.52, 10), Color(sec_col.r, sec_col.g, sec_col.b, 0.75))
+	elif pat_type == "starlight":
+		canvas.draw_circle(hip.lerp(knee, 0.5), 0.95, Color(sec_col.r, sec_col.g, sec_col.b, 0.75))
+
+	canvas.draw_colored_polygon(ellipse_points(paw_tip, w_a + 0.9, w_a * 0.76, 12), lower_sock)
 
 	if show_beans:
 		canvas.draw_circle(paw_tip + Vector2(0.2, 0.4), 1.8, pad_color)
