@@ -115,11 +115,36 @@ func _build_animation_nodes() -> void:
 	add_child(anim_player)
 
 	var states := ["idle", "walk", "trot", "gallop", "sit", "sleep", "belly_up", "stretch", "wash_face"]
+	var track_profiles := {
+		"idle": [0.015, 0.025, 0.06],
+		"walk": [0.045, 0.035, 0.14],
+		"trot": [0.065, 0.045, 0.18],
+		"gallop": [0.11, 0.06, 0.24],
+		"sit": [0.01, 0.03, 0.08],
+		"sleep": [0.008, 0.012, 0.02],
+		"belly_up": [0.02, 0.04, 0.09],
+		"stretch": [0.09, -0.06, 0.20],
+		"wash_face": [0.02, 0.09, 0.07]
+	}
+	var track_paths := [
+		"Skeleton2D/Pelvis:rotation",
+		"Skeleton2D/Pelvis/Spine/Chest/Neck/Head:rotation",
+		"Skeleton2D/Pelvis/TailRoot:rotation"
+	]
 	var lib := AnimationLibrary.new()
 	for anim_name in states:
 		var anim := Animation.new()
 		anim.length = 1.0
 		anim.loop_mode = Animation.LOOP_LINEAR
+		var amps: Array = track_profiles.get(anim_name, [0.02, 0.02, 0.05])
+		for ti in range(track_paths.size()):
+			var tidx := anim.add_track(Animation.TYPE_VALUE)
+			anim.track_set_path(tidx, NodePath(track_paths[ti]))
+			anim.value_track_set_update_mode(tidx, Animation.UPDATE_CONTINUOUS)
+			var amp := float(amps[ti])
+			anim.track_insert_key(tidx, 0.0, -amp)
+			anim.track_insert_key(tidx, 0.5, amp)
+			anim.track_insert_key(tidx, 1.0, -amp)
 		lib.add_animation(anim_name, anim)
 	anim_player.add_animation_library("", lib)
 
