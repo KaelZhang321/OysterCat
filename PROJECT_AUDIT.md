@@ -1,9 +1,27 @@
-# PROJECT_AUDIT.md — OysterCat (Godot 4.8) 桌面猫咪角色系统深度技术审计报告
+# PROJECT_AUDIT.md — OysterCat (Godot 4.8) 桌面猫咪角色系统深度技术审计与重构状态报告
 
-> **审计基准**：《Godot 4.8 Desktop Cat Character Engine 桌面猫咪宠物角色系统重构与优化开发指南》  
-> **审计范围**：`/Users/kael/WorkSpaces/OrcaProjects/Kael-Cat/oyster/game/` 全量场景、脚本、着色器、测试与美术资产（只读审计，未修改任何代码）  
-> **引擎版本**：Godot 4.8.stable（GL Compatibility，macOS 优先）  
-> **审计结论摘要**：项目现有 33 个 GDScript（共 10,518 行）和 119 项自动化测试，桌面窗口透明穿透、macOS Dock 规避、系统级退出、经济/商店/事件框架非常稳固；但**猫咪角色底层仍停留在“单文件 2,273 行程序化矢量绘制 + 伪骨骼”架构**，尚未建立真正的 Godot 4.8 `Skeleton2D/Bone2D` 骨骼层级、固定骨长独立 `IKController`、世界坐标脚掌锁定、物理插值渲染解耦与分阶段 `BehaviorController`。
+> **当前工程状态（2026-12-23 · 已完成 Sprint 1–6 + 五大极致拟真模块 + 头部/奔跑深度重构）**
+> - **引擎与平台**：Godot 4.8.stable（GL Compatibility，macOS 优先，透明穿透 + Dock 上方贴合）
+> - **自动化验收**：**185+ 项自动化回归测试 100% 通过**（涵盖固定骨长 `<0.01px`、世界锁脚零滑步 `<0.05px`、Gallop 零足腾空悬空期、5 视角 2.5D 转身、4 骨归一化蒙皮权重、肩胛骨起伏、落地缓冲、竖瞳/上下眼睑、空间习惯记忆、13 套皮肤 × 5 姿态矩阵、120Hz 亚帧插值与 5 猫实时性能）
+> - **A-01 ~ A-11 审计问题闭环情况**：
+>   - **A-01（角色架构/骨骼）✅ 已落地**：建立原生 `CatSkeletonRig.gd`（`Skeleton2D + Bone2D` 完整脊柱/头耳/4×3段腿/6节尾骨 + 同级 `IKTargets` + `AnimationPlayer` + 激活态 `AnimationTree` 状态机）；抽离 `CatLayerRenderer.gd`、`CatFaceRenderer.gd`、`CatBodySkinMesh.gd`、`CatViewMorpher.gd`、`CatActionDynamics.gd`、`CatHabitMemory.gd`、`CatTailController.gd`、`CatPoseController.gd`、`CatTurnController.gd` 等 18+ 独立角色模块。
+>   - **A-02（步态/滑步/奔跑）✅ 已落地**：`CatGaitController.gd` + `GaitConfig.gd` + `CatFootPlacement.gd` 实现单相位源驱动、世界坐标锁脚 + 3 帧可观测微重踏步、Walk 4 拍 / Trot 对角 / Gallop 大跨步（`88px` 周期、双 0 足腾空期、脊柱屈伸拱背、动态俯仰与水平平衡尾）。
+>   - **A-03（IK 固定骨长）✅ 已落地**：`CatIKController.gd` 严格固定前后肢骨长（误差 `<0.01px`），含肘/踝弯曲方向锁定、±30° 坡面法线贴合、4 爪攀爬抓点 IK 与可选 `SkeletonModification2DTwoBoneIK` 翻转同步。
+>   - **A-04（物理/渲染分离）✅ 已落地**：60Hz 固定物理步 + 120Hz 亚帧插值（`compute_interpolated_pos`）+ `WindowController.gd` 自适应 60~120Hz ProMotion 帧率 + `SimulationClock.gd` 浮点虚拟时钟。
+>   - **A-05（自主行为与情绪）✅ 已落地**：`CatBehaviorController.gd`（P0–P5 抢占仲裁 + 防复读历史 + 看门狗）+ `CatEmotionController.gd`（6 维连续情绪）+ `CatInteractionController.gd`（渐进唤醒 + 5 种不重复抚摸反馈）+ `CatPersonalityConfig.gd`（13 品种性格预设）+ `CatHabitMemory.gd`（空间偏好记忆 + 仪式链 + 单侧雷达耳）。
+>   - **A-06（空间转身与 3/4 头型）✅ 已落地**：`CatTurnController.gd`（5 阶段脚步转身）+ `CatViewMorpher.gd`（5 视角拓扑形变 + `cat_coat.gdshader` 圆柱 UV 滚动 + 动态远近肢 Z-Index 交换）+ `CatFaceRenderer.gd`（精修苹果头比例、竖立猫耳与行进 3/4 侧颜朝向）。
+>   - **A-07（环境交互）✅ 已落地**：`EnvironmentController.gd` 统一抽象 Dock 肉垫锚点（误差 `<=0.6px`）、窗口边缘感知、`SunlightZone` 家具遮挡可达性与 4 爪攀爬抓点。
+>   - **A-08 ~ A-11（生活动作/尾巴/调试/自动化指标）✅ 已落地**：`CatPoseController.gd`（仰卧露肚皮/双侧换爪洗脸/伸懒腰/睡眠微抽多阶段机）、`CatTailController.gd`（6 节 FABRIK + 抓尾约束 + 地面防穿模 + 临界阻尼甩尾 + 奔跑水平尾）、`CatDebugController.gd`（F1–F8 调试面板与实时滑块），以及全量量化指标回归测试。
+> - **保留的历史约束**：目录结构保持 `game/scripts/character/*.gd` 扁平路径（避免破坏 Godot `res://` 路径与现有外部引用）；13 套 `.ocskin` 皮肤全部基于 `Polygon2D` 骨骼权重蒙皮 + 程序化着色器实时渲染，未引入离线切片 PNG，仍保留 `CharacterTextures` 扩展口。
+>
+> ---
+>
+> ## 0. 历史基线记录（Sprint 0 初始只读审计快照）
+> > 以下内容为 Sprint 0 重构前（33 脚本 / 119 测试）的原始审计基线，留作演进对照。
+> > **审计基准**：《Godot 4.8 Desktop Cat Character Engine 桌面猫咪宠物角色系统重构与优化开发指南》  
+> > **审计范围**：`/Users/kael/WorkSpaces/OrcaProjects/Kael-Cat/oyster/game/` 全量场景、脚本、着色器、测试与美术资产（只读审计，未修改任何代码）  
+> > **引擎版本**：Godot 4.8.stable（GL Compatibility，macOS 优先）  
+> > **审计结论摘要**：项目现有 33 个 GDScript（共 10,518 行）和 119 项自动化测试，桌面窗口透明穿透、macOS Dock 规避、系统级退出、经济/商店/事件框架非常稳固；但**猫咪角色底层仍停留在“单文件 2,273 行程序化矢量绘制 + 伪骨骼”架构**，尚未建立真正的 Godot 4.8 `Skeleton2D/Bone2D` 骨骼层级、固定骨长独立 `IKController`、世界坐标脚掌锁定、物理插值渲染解耦与分阶段 `BehaviorController`。
 
 ---
 

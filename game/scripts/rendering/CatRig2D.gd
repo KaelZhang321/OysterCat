@@ -116,6 +116,8 @@ var _neck_bridge_node: Node2D
 var _head_pivot: Node2D
 var _torso_base_poly: PackedVector2Array = PackedVector2Array()
 var _torso_base_uv: PackedVector2Array = PackedVector2Array()
+var _head_base_poly: PackedVector2Array = PackedVector2Array()
+var _head_side_profile_mix: float = 0.0
 var _head_outline: Line2D
 var _head_poly: Polygon2D
 var _head_art_node: Node2D
@@ -358,72 +360,11 @@ func hit_zone_for_point(world_pos: Vector2) -> String:
 	return "belly"
 
 func _rebuild_head_mesh() -> void:
-	var sil: Dictionary = skin_dict.get("silhouette", {})
-	var chub := clampf(float(sil.get("body_chubbiness", 1.0)), 0.85, 1.25)
-	var cheek := clampf(float(sil.get("cheek_fullness", 1.0)), 0.82, 1.2)
-	var hscale := clampf(float(sil.get("head_scale", 1.0)), 0.88, 1.15)
-	var ear_sz := clampf(float(sil.get("ear_size", 1.0)), 0.85, 1.38)
-	var ear_pt := clampf(float(sil.get("ear_pointiness", 1.0)), 0.85, 1.45)
-	var ear_style := str(sil.get("ear_style", "pointed"))
-	# Harmonized proportions (v4.0): refined sleek head (width 46px vs torso 52-64px -> ZERO bobblehead!)
-	var cw := (0.98 + (chub - 1.0) * 0.22) * cheek * hscale * 0.84
-	var hs := hscale * 0.85
-
-	var pts: Array[Vector2] = [
-		Vector2(-8.2 * hs, -18.2 * hs),
-		Vector2(0.0, -19.2 * hs),
-		Vector2(8.2 * hs, -18.2 * hs)
-	]
-
-	var etip_y := (-18.5 - 12.2 * ear_sz * (0.88 + 0.12 * ear_pt)) * 0.85
-	var emid_y := (-18.0 - 5.2 * ear_sz) * 0.85
-	var etip_x := 18.8 * hs
-	var eout_x := 23.6 * hs
-
-	if ear_style == "folded":
-		pts.append_array([Vector2(15.5 * hs, -19.5 * hs), Vector2(24.5 * hs, -13.0 * hs), Vector2(24.0 * hs, -7.2 * hs)])
-	elif ear_style == "rounded":
-		pts.append_array([Vector2(11.8 * hs, emid_y), Vector2(etip_x, etip_y + 2.4), Vector2(eout_x, -17.5 * hs), Vector2(25.2 * hs, -8.0 * hs)])
-	else:
-		pts.append_array([Vector2(11.2 * hs, emid_y), Vector2(etip_x, etip_y), Vector2(eout_x, -16.8 * hs), Vector2(25.2 * hs, -7.6 * hs)])
-
-	pts.append_array([
-		Vector2(28.0 * cw, 2.2 * hs),
-		Vector2(25.8 * cw, 11.2 * hs),
-		Vector2(18.5 * cw, 17.2 * hs),
-		Vector2(9.2 * cw, 19.6 * hs),
-		Vector2(0.0, 20.2 * hs),
-		Vector2(-9.2 * cw, 19.6 * hs),
-		Vector2(-18.5 * cw, 17.2 * hs),
-		Vector2(-25.8 * cw, 11.2 * hs),
-		Vector2(-28.0 * cw, 2.2 * hs)
-	])
-
-	if ear_style == "folded":
-		pts.append_array([Vector2(-24.0 * hs, -7.2 * hs), Vector2(-24.5 * hs, -13.0 * hs), Vector2(-15.5 * hs, -19.5 * hs)])
-	elif ear_style == "rounded":
-		pts.append_array([Vector2(-25.2 * hs, -8.0 * hs), Vector2(-eout_x, -17.5 * hs), Vector2(-etip_x, etip_y + 2.4), Vector2(-11.8 * hs, emid_y)])
-	else:
-		pts.append_array([Vector2(-25.2 * hs, -7.6 * hs), Vector2(-eout_x, -16.8 * hs), Vector2(-etip_x, etip_y), Vector2(-11.2 * hs, emid_y)])
-
-	var smooth := _catmull_rom_closed(pts, 4)
-	_head_poly.polygon = smooth
-	_head_poly.uv = _compute_bounds_uv(smooth)
-	# Build open head contour (left cheek -> left ear -> crown -> right ear -> right cheek), leaving lower throat seam soft & unbroken!
-	var open_pts := PackedVector2Array()
-	var n_sm := smooth.size()
-	var split_idx := 0
-	for i in range(n_sm):
-		if smooth[i].y > smooth[split_idx].y:
-			split_idx = i
-	for step_k in range(n_sm):
-		var idx := (split_idx + step_k) % n_sm
-		var pt := smooth[idx]
-		# Omit the central chin-neck overlap arc so head & neck fur merge organically without a sticker cutout line!
-		if pt.y > 14.2 * hs and absf(pt.x) < 12.2 * cw:
-			continue
-		open_pts.append(pt)
-	_head_outline.points = open_pts
+	var hdata := CatFaceRenderer.build_head_mesh(skin_dict)
+	_head_base_poly = hdata["polygon"]
+	_head_poly.polygon = _head_base_poly
+	_head_poly.uv = hdata["uv"]
+	_head_outline.points = hdata["outline"]
 
 func _torso_pose_for(vpose: String) -> String:
 	var life_tp := _pose_ctrl.resolve_torso_pose(vpose, _pose_elapsed, float(cat_snapshot.get("state_timer", 5.0)))
@@ -887,6 +828,17 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	elif _torso_pose_for(visual_pose) == "belly_up":
 		raw_25d = Vector2(0.0, -0.18)
 	_head_look_25d = _head_look_25d.lerp(raw_25d, clampf(dt * 8.5, 0.0, 1.0))
+	# Dynamic 3/4 side-profile head sculpting during side locomotion so the cat genuinely looks forward along its path!
+	var tp_now := _torso_pose_for(visual_pose)
+	var tgt_side_mix := 0.0
+	if tp_now in ["walk", "stalk", "eat_lean", "stretch"] and not bool(_turn_frame.get("is_turning", false)):
+		tgt_side_mix = 0.78 if (is_gallop or visual_pose in ["stalk_mouse", "pounce_prep", "falling"]) else 0.62
+		tgt_side_mix *= (1.0 - float(_view_state.get("front_mix", 0.0)) * 0.85)
+	_head_side_profile_mix = lerpf(_head_side_profile_mix, tgt_side_mix, clampf(dt * 9.0, 0.0, 1.0))
+	if _head_base_poly.size() >= 8:
+		var h34 := CatFaceRenderer.apply_34_skull_profile(_head_base_poly, _head_side_profile_mix, skin_dict)
+		_head_poly.polygon = h34["polygon"]
+		_head_outline.points = h34["outline"]
 	# Independent Radar Ear swivel subtly tracking cursor horizontal offset
 	_radar_ear_bias = lerpf(_radar_ear_bias, clampf(to_look.x * signf(_facing_scale) / 260.0, -1.0, 1.0), clampf(dt * 5.0, 0.0, 1.0))
 
@@ -1050,19 +1002,21 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 				target_t_scale = Vector2(1.0 + breath, 1.0 - breath * 0.5)
 				target_h_pos = Vector2(18.0, -37.0)
 			"walk", "celebrate_catch":
-				# Restrained organic gait coupling (spine wave carries flex; skull nested directly into neck crest!)
+				# Restrained organic gait coupling (spine wave carries flex; sleek 3/4 skull poised on feline neck crest!)
 				var w_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
 				target_t_scale = Vector2(1.0 + cos(w_ang) * 0.006 * _walk_blend, 1.0 - cos(w_ang) * 0.005 * _walk_blend)
 				target_t_rot = sin(w_ang) * 0.012 * _walk_blend
-				target_h_pos = Vector2(26.8 * tlen, -49.5 - leg_lift - (nlen - 1.0) * 5.0 + absf(sin(w_ang)) * 0.18 * _walk_blend)
+				target_h_pos = Vector2(28.4 * tlen, -49.8 - leg_lift - (nlen - 1.0) * 5.0 + absf(sin(w_ang)) * 0.16 * _walk_blend)
 				target_h_rot = -0.04 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.88)
 			"run", "zoomies", "chase_mouse":
-				var r_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
-				var stretch_f := sin(r_ang) * _walk_blend
-				target_t_scale = Vector2(1.0 + stretch_f * 0.030, 1.0 - stretch_f * 0.022)
-				target_t_rot = cos(r_ang) * 0.036 * _walk_blend
-				target_h_pos = Vector2(28.8 * tlen, -48.5 - leg_lift - (nlen - 1.0) * 4.2 + cos(r_ang) * 0.40 * _walk_blend)
-				target_h_rot = -0.03 - target_t_rot * 0.62
+				# Authentic feline rotary gallop: pronounced spinal flexion-extension, pitch rocking & sleek low predator head!
+				var bm_gal := _gait_ctrl.compute_body_motion(_body_profile, _velocity.x)
+				var st_gal := float(bm_gal["spine_stretch"])
+				var pitch_gal := float(bm_gal["pitch"])
+				target_t_scale = Vector2(1.0 + st_gal, 1.0 - st_gal * 0.68)
+				target_t_rot = pitch_gal
+				target_h_pos = Vector2((30.8 + st_gal * 14.0) * tlen, -46.2 - leg_lift - (nlen - 1.0) * 4.0 + absf(pitch_gal) * 4.0)
+				target_h_rot = -0.04 - target_t_rot * 0.82
 			"falling":
 				var j_vy := float(cat_snapshot.get("vy", 0.0))
 				var j_t := clampf(j_vy / 260.0, -1.0, 1.0)
@@ -1206,7 +1160,7 @@ func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: fl
 			_debug_leg_stance[i] = true
 	elif is_walking and not is_airborne:
 		_foot_placement.begin_frame()
-		var max_reach_dx := maxf(24.0, _gait_ctrl.cycle_length_for(_body_profile) * 0.56)
+		var max_reach_dx := maxf(26.0, _gait_ctrl.cycle_length_for(_body_profile) * (0.44 if _gait_mode == "gallop" else 0.56))
 		for i in range(4):
 			var raw_ev := _eval_hildebrand_foot(i)
 			var hip := _hip_pos_for(i)
@@ -1991,292 +1945,10 @@ func _draw_torso_art(canvas: Node2D) -> void:
 		canvas.draw_polyline(outer_trace, Color(cyan.r, cyan.g, cyan.b, 0.52), 1.1, true)
 
 func _draw_head_art(canvas: Node2D) -> void:
-	if str(skin_dict.get("art_overlay", "")) != "cyber_egyptian":
-		return
-	var sil: Dictionary = skin_dict.get("silhouette", {})
-	var hs := clampf(float(sil.get("head_scale", 1.0)), 0.88, 1.15)
-	var ear_sz := clampf(float(sil.get("ear_size", 1.0)), 0.85, 1.38)
-	var ear_pt := clampf(float(sil.get("ear_pointiness", 1.0)), 0.85, 1.45)
-	var gold := Color("#E9B24A")
-	var cyan := Color("#2AF5E4")
-	var ink := Color("#0E0F16", 0.92)
-
-	# 1. Subtle Golden Pharaoh Ear Tips aligned to harmonized 0.85x sleek dome head + 2.5D reverse ear parallax!
-	var s_hs := hs * 0.85
-	var ear_px := -_head_look_25d.x * 1.4
-	var etip_y := (-18.5 - 12.2 * ear_sz * (0.88 + 0.12 * ear_pt)) * 0.85
-	var etip_x := 18.8 * s_hs
-	for side: float in [-1.0, 1.0]:
-		var ear_cap := PackedVector2Array([
-			Vector2(side * (etip_x - 2.1) + ear_px, etip_y + 5.6),
-			Vector2(side * (etip_x - 0.1) + ear_px, etip_y + 0.9),
-			Vector2(side * (etip_x + 1.2) + ear_px, etip_y + 6.2)
-		])
-		canvas.draw_colored_polygon(ear_cap, gold)
-
-	# 2. Clipped Golden Egyptian Nemes Crown across harmonized upper dome
-	var crown := PackedVector2Array([
-		Vector2(-24.8 * s_hs, -5.2 * s_hs),
-		Vector2(-21.8 * s_hs, -13.0 * s_hs),
-		Vector2(-11.0 * s_hs, -18.0 * s_hs),
-		Vector2(0.0, -19.2 * s_hs),
-		Vector2(11.0 * s_hs, -18.0 * s_hs),
-		Vector2(21.8 * s_hs, -13.0 * s_hs),
-		Vector2(24.8 * s_hs, -5.2 * s_hs),
-		Vector2(13.5 * s_hs, -7.8 * s_hs),
-		Vector2(0.0, -9.8 * s_hs),
-		Vector2(-13.5 * s_hs, -7.8 * s_hs)
-	])
-	canvas.draw_colored_polygon(crown, gold)
-	canvas.draw_polyline(PackedVector2Array([
-		Vector2(-24.0 * s_hs, -5.4 * s_hs), Vector2(-12.5 * s_hs, -7.9 * s_hs),
-		Vector2(0.0, -9.9 * s_hs), Vector2(12.5 * s_hs, -7.9 * s_hs), Vector2(24.0 * s_hs, -5.4 * s_hs)
-	]), Color(ink.r, ink.g, ink.b, 0.72), 1.0, true)
-
-	# 3. Forehead Eye of Horus Emblem with 2.5D spherical head parallax!
-	var f_off := Vector2(_head_look_25d.x * 2.4, _head_look_25d.y * 1.3)
-	var brow := PackedVector2Array([
-		Vector2(-6.8, -14.5) + f_off, Vector2(-3.2, -15.6) + f_off, Vector2(0.0, -15.9) + f_off, Vector2(3.2, -15.6) + f_off, Vector2(6.8, -14.5) + f_off
-	])
-	canvas.draw_polyline(brow, ink, 1.3, true)
-	var horus_ring := _ellipse_points(Vector2(0.0, -11.7) + f_off, 4.4, 2.3, 16)
-	canvas.draw_polyline(horus_ring + PackedVector2Array([horus_ring[0]]), ink, 1.3, true)
-	canvas.draw_circle(Vector2(0.0, -11.7) + f_off, 2.0, Color(cyan.r, cyan.g, cyan.b, 0.98))
-	canvas.draw_polyline(PackedVector2Array([
-		Vector2(0.0, -9.3) + f_off, Vector2(0.0, -7.2) + f_off, Vector2(-1.2, -6.1) + f_off, Vector2(-1.9, -5.6) + f_off
-	]), ink, 1.05, true)
-
-	# 4. Sleek Cyber-Egyptian Winged Temple Accents & Subtle Vertical Nose Bridge
-	for side: float in [-1.0, 1.0]:
-		canvas.draw_polyline(PackedVector2Array([
-			Vector2(side * 13.4, -1.6) + f_off * 0.65, Vector2(side * 17.4, -3.5) + f_off * 0.45, Vector2(side * 20.6, -6.0) + f_off * 0.25
-		]), Color(cyan.r, cyan.g, cyan.b, 0.94), 1.45, true)
-		canvas.draw_polyline(PackedVector2Array([
-			Vector2(side * 12.8, -3.6) + f_off * 0.65, Vector2(side * 16.6, -5.4) + f_off * 0.45, Vector2(side * 19.8, -7.6) + f_off * 0.25
-		]), Color(gold.r, gold.g, gold.b, 0.78), 0.9, true)
-	canvas.draw_line(Vector2(0.0, -6.4) + f_off, Vector2(0.0, 3.0) + f_off, Color(gold.r, gold.g, gold.b, 0.65), 1.05, true)
-
-# --- 18 Expressive 2.5D Spherical-Perspective Feline Faces ---
+	CatFaceRenderer.draw_cyber_head_art(canvas, skin_dict, _head_look_25d, _head_side_profile_mix)
 
 func _draw_face_and_headgear(canvas: Node2D) -> void:
-	var coat: Dictionary = skin_dict.get("coat", {})
-	var sil: Dictionary = skin_dict.get("silhouette", {})
-	var out := _warm_outline_color()
-	var nose := _coat_color("nose_color", "#F28BA8")
-	var mouth_col := Color(str(coat.get("mouth_color", ""))) if coat.has("mouth_color") else out
-	var ear_in := _coat_color("ear_inner_color", "#F8BBD0")
-	var eye_l := _coat_color("eye_left_color", "#10B981")
-	var eye_r := _coat_color("eye_right_color", "#10B981")
-	var ear_style := str(sil.get("ear_style", "pointed"))
-	var hs := clampf(float(sil.get("head_scale", 1.0)), 0.88, 1.15) * 0.85
-	var ear_sz := clampf(float(sil.get("ear_size", 1.0)), 0.85, 1.38)
-	var ear_pt := clampf(float(sil.get("ear_pointiness", 1.0)), 0.85, 1.45)
-	var is_cyber := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
-
-	# 2.5D Spherical Head Parallax offsets (KuroCat / Live2D projection!)
-	var p25 := Vector2(_head_look_25d.x * 3.1, _head_look_25d.y * 1.9)
-	var ear_px := -_head_look_25d.x * 1.4
-	var ear_flat_y := maxf(0.0, _ear_mood) * 4.5 # Airplane ears flatten outward/down!
-
-	if ear_style != "folded":
-		# Module 5: Independent Unilateral Radar Ear Swivel (single-side acoustic stimulus rotates ONLY that ear!)
-		var lt := _ear_l_twitch * 2.0 + clampf(-_radar_ear_bias * 1.4, -1.2, 1.4) + _facial_layer.ear_angle_l * 0.22 + _facial_layer.ear_radar_l * 0.14
-		var rt := _ear_r_twitch * 2.0 + clampf(_radar_ear_bias * 1.4, -1.2, 1.4) + _facial_layer.ear_angle_r * 0.22 + _facial_layer.ear_radar_r * 0.14
-		var in_tip_y := (-17.5 - 9.2 * ear_sz * (0.88 + 0.12 * ear_pt)) * 0.85 + ear_flat_y
-		var rad_ly := absf(_facial_layer.ear_radar_l) * 0.06
-		var rad_ry := absf(_facial_layer.ear_radar_r) * 0.06
-		canvas.draw_colored_polygon(PackedVector2Array([Vector2(-20.4 * hs + ear_px, -11.5 * hs), Vector2(-12.4 * hs + ear_px, -16.2 * hs), Vector2(-18.4 * hs + lt + ear_px - ear_flat_y * 0.6, in_tip_y + rad_ly)]), ear_in)
-		canvas.draw_colored_polygon(PackedVector2Array([Vector2(20.4 * hs + ear_px, -11.5 * hs), Vector2(12.4 * hs + ear_px, -16.2 * hs), Vector2(18.4 * hs - rt + ear_px + ear_flat_y * 0.6, in_tip_y + rad_ry)]), ear_in)
-
-	var base_lum := _coat_color("base_color", "#F59E42").get_luminance()
-	if not is_cyber and base_lum > 0.36:
-		var blush_a := 0.45 if visual_pose in ["head_pat", "belly_roll", "belly_bask", "chin_scratch", "cuddle_nap"] else 0.26
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(-13.8, 6.8) + p25, 3.9, 2.1, 12), Color(1.0, 0.55, 0.68, blush_a))
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(13.8, 6.8) + p25, 3.9, 2.1, 12), Color(1.0, 0.55, 0.68, blush_a))
-
-	# 18 Distinct Eye Expressions (with 2.5D foreshortening + multi-stage drowsy Sleep lie_down/wake_up + dynamic pupil dilation!)
-	var sleep_eye_open := float(_pose_frame.get("eye_open_mult", 0.0)) if visual_pose in ["sleep", "cuddle_nap"] else 1.0
-	var is_sleep := visual_pose in ["sleep", "cuddle_nap"] and sleep_eye_open < 0.18
-	var is_dreamy := visual_pose == "sun_sprawl" or (visual_pose in ["sleep", "cuddle_nap"] and sleep_eye_open >= 0.18)
-	var head_pat_open_eyes := (visual_pose == "head_pat" and str(cat_snapshot.get("pet_reaction_variant", "")) in ["head_tilt", "aloof_glance"])
-	var is_happy := (visual_pose in ["celebrate_catch", "knead", "groom", "face_wash", "social_groom", "eat", "drink_water", "head_pat", "belly_roll", "belly_bask", "chin_scratch", "rub_edge"]) and not head_pat_open_eyes
-	var is_yawn_now := (visual_pose == "yawn") or bool(_pose_frame.get("stretch_yawn", false))
-	var is_squint_gt := visual_pose in ["use_litter", "scratch_post", "climb_wall", "climb_tree", "sneeze", "scratch_ear", "shake_body"] or is_yawn_now
-	var is_embarrassed := visual_pose == "miss_embarrassed"
-	var is_dizzy := is_sick
-	var is_starry := (not GameManager.thrown_treats.is_empty() or not GameManager.bouncy_balls.is_empty()) and visual_pose == "run"
-	var is_wide := visual_pose in ["scared_hide", "chase_mouse", "zoomies", "stalk_mouse", "pounce_prep", "falling", "chase_tail", "play_yarn", "curious_tilt"]
-	var is_calm_slit := visual_pose in ["loaf", "perch_window", "perch_high"] and not is_hovered
-	var slow_blink_closed := _slow_blink_timer > 0.14 and _slow_blink_timer < 0.72
-	var blink_closed := _blink_amt > 0.35 or slow_blink_closed
-	var lash_col := Color("#E9B24A") if is_cyber else out
-
-	for idx in range(2):
-		var side_s := -1.0 if idx == 0 else 1.0
-		var ex := side_s * 8.8 + p25.x
-		var ey := 1.4 + p25.y
-		# 2.5D spherical foreshortening: far-side eye gently narrows horizontally when turning head!
-		var is_far_eye := (side_s * _head_look_25d.x) < 0.0
-		var fore_x := (1.0 - absf(_head_look_25d.x) * 0.14) if is_far_eye else 1.0
-
-		if is_dizzy:
-			canvas.draw_arc(Vector2(ex, ey), 4.0, 0, PI * 1.6, 12, lash_col, 1.8, true)
-			canvas.draw_arc(Vector2(ex, ey), 1.9, 0, PI * 1.4, 8, lash_col, 1.4, true)
-		elif is_sleep:
-			canvas.draw_arc(Vector2(ex, ey - 0.8), 4.4, 0.14 * PI, 0.86 * PI, 12, lash_col, 2.0, true)
-		elif is_dreamy:
-			# Dreamy half-closed basking sun-sprawl eyes!
-			var r_d := 5.6
-			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey + 1.0), r_d * fore_x, 2.8, 12), eye_l if idx == 0 else eye_r)
-			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey + 1.2), 3.6 * fore_x, 2.2, 12), Color("#0D101A"))
-			canvas.draw_line(Vector2(ex - r_d * fore_x, ey - 0.8), Vector2(ex + r_d * fore_x, ey - 0.8), lash_col, 1.8, true)
-		elif is_happy or blink_closed:
-			canvas.draw_arc(Vector2(ex, ey + 2.0), 4.4, 1.14 * PI, 1.86 * PI, 12, lash_col, 2.0, true)
-		elif is_squint_gt:
-			canvas.draw_line(Vector2(ex - 3.4 * side_s, ey - 2.6), Vector2(ex + 3.0 * side_s, ey), lash_col, 2.0, true)
-			canvas.draw_line(Vector2(ex + 3.0 * side_s, ey), Vector2(ex - 3.4 * side_s, ey + 2.6), lash_col, 2.0, true)
-		elif is_embarrassed:
-			canvas.draw_line(Vector2(ex - 4.2, ey + 0.8), Vector2(ex + 4.2, ey + 0.8), lash_col, 2.0, true)
-		else:
-			# Module 4: Glassy Luminous Ring Eyes + Dual-Driven Vertical Slit<->Round Pupils + Independent Upper/Lower Curved Eyelids!
-			var wink_delta := (_facial_layer.asymmetric_wink if idx == 0 else -_facial_layer.asymmetric_wink) * 0.45
-			var r := (6.4 if is_wide else 6.1) * clampf(0.88 + _facial_layer.eye_open * 0.12, 0.86, 1.08)
-			var ry_open := r * clampf(_facial_layer.eye_open - maxf(0.0, wink_delta), 0.52, 1.06)
-			var iris := eye_l if idx == 0 else eye_r
-			var pc := Vector2(ex, ey) + _pupil_offset * 0.40
-			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey), r * fore_x, ry_open, 18), iris)
-			# Soft lower-iris glassy crescent luminescence (soulful Studio Ghibli / KuroCat eye depth!)
-			var glow_col := iris.lightened(0.38)
-			glow_col.a = 0.48
-			canvas.draw_colored_polygon(_ellipse_points(Vector2(ex, ey + ry_open * 0.34), r * 0.68 * fore_x, ry_open * 0.34, 14), glow_col)
-			var pr_y := ry_open * clampf((0.75 if is_wide else 0.69) * _facial_layer.pupil_scale, 0.52, 0.84)
-			var slit_r := clampf(_facial_layer.pupil_slit_ratio, 0.34, 1.0)
-			if is_calm_slit:
-				slit_r = minf(slit_r, 0.52)
-			var pr_x := pr_y * slit_r
-			canvas.draw_colored_polygon(_ellipse_points(pc, pr_x * fore_x, pr_y, 16), Color("#0D101A"))
-			if is_starry:
-				canvas.draw_line(Vector2(ex - 3.0, ey), Vector2(ex + 3.0, ey), Color("#FEF08A"), 1.6, true)
-				canvas.draw_line(Vector2(ex, ey - 3.0), Vector2(ex, ey + 3.0), Color("#FEF08A"), 1.6, true)
-			else:
-				canvas.draw_circle(pc + Vector2(pr_x * 0.34 * fore_x, -pr_y * 0.32), pr_y * 0.33, Color.WHITE)
-				canvas.draw_circle(pc + Vector2(-pr_x * 0.30 * fore_x, pr_y * 0.32), pr_y * 0.14, Color(1, 1, 1, 0.82))
-			# Independent Upper Eyelid Drop (drowsy/relaxed/annoyed) & Lower Cheek-Lift Lid (Duchenne happy squint!)
-			var lid_col := _coat_color("base_color", "#F59E42")
-			if str(coat.get("pattern_type", "solid")) == "tuxedo":
-				lid_col = _coat_color("pattern_primary_color", "#1E293B")
-			var up_amt := clampf(_facial_layer.upper_lid + maxf(0.0, wink_delta), 0.0, 0.72)
-			if up_amt > 0.14 and not is_wide:
-				var lid_y := ey - ry_open + up_amt * ry_open * 0.85
-				var lid_poly := PackedVector2Array([
-					Vector2(ex - r * fore_x - 0.8, ey - ry_open - 1.0),
-					Vector2(ex + r * fore_x + 0.8, ey - ry_open - 1.0),
-					Vector2(ex + r * fore_x + 0.5, lid_y),
-					Vector2(ex, lid_y + 0.8),
-					Vector2(ex - r * fore_x - 0.5, lid_y)
-				])
-				canvas.draw_colored_polygon(lid_poly, lid_col)
-				canvas.draw_polyline(PackedVector2Array([Vector2(ex - r * fore_x, lid_y), Vector2(ex, lid_y + 0.8), Vector2(ex + r * fore_x, lid_y)]), lash_col, 1.35, true)
-			var lo_amt := clampf(_facial_layer.lower_lid, 0.0, 0.65)
-			if lo_amt > 0.16 and not is_wide:
-				var lo_y := ey + ry_open - lo_amt * ry_open * 0.65
-				var lo_poly := PackedVector2Array([
-					Vector2(ex - r * fore_x - 0.5, lo_y),
-					Vector2(ex, lo_y - 1.1),
-					Vector2(ex + r * fore_x + 0.5, lo_y),
-					Vector2(ex + r * fore_x + 0.8, ey + ry_open + 1.0),
-					Vector2(ex - r * fore_x - 0.8, ey + ry_open + 1.0)
-				])
-				canvas.draw_colored_polygon(lo_poly, lid_col)
-				canvas.draw_polyline(PackedVector2Array([Vector2(ex - r * fore_x * 0.85, lo_y), Vector2(ex, lo_y - 1.1), Vector2(ex + r * fore_x * 0.85, lo_y)]), lash_col, 1.1, true)
-
-	# Dainty 2.5D-projected Nose (with subtle sniffing twitch + crisp dew highlight!) & Clean Delicate Mouth
-	var nc := p25 + Vector2(0.0, -_facial_layer.nose_twitch * 0.85)
-	canvas.draw_colored_polygon(PackedVector2Array([Vector2(-2.0, 6.1) + nc, Vector2(2.0, 6.1) + nc, Vector2(0.0, 8.2) + nc]), nose)
-	canvas.draw_circle(Vector2(-0.5, 6.7) + nc, 0.55, Color(1, 1, 1, 0.55))
-	if is_yawn_now:
-		# Module 4: Progressive Yawn Jaw Opening + Curled Pink Tongue Tip!
-		var j_o := maxf(0.55, _facial_layer.jaw_open)
-		var t_c := maxf(0.45, _facial_layer.tongue_curl)
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 10.6 + j_o * 1.1) + nc, 4.4 * (0.75 + j_o * 0.30), 2.4 + j_o * 2.4, 14), Color("#F43F5E"))
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 12.2 + j_o * 1.5 - t_c * 0.6) + nc, 2.8, 1.4 + t_c * 0.8, 10), Color("#FDA4AF"))
-		canvas.draw_polyline(_ellipse_points(Vector2(0, 10.6 + j_o * 1.1) + nc, 4.4 * (0.75 + j_o * 0.30), 2.4 + j_o * 2.4, 14), mouth_col, 1.3, true)
-	elif visual_pose == "blep" or bool(_pose_frame.get("wash_licking", false)) or bool(_action_frame.get("miss_cover_lick", false)) or (visual_pose == "belly_bask" and sin(_time * 0.8) > 0.2):
-		canvas.draw_arc(Vector2(-2.2, 9.2) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
-		canvas.draw_arc(Vector2(2.2, 9.2) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 11.8) + nc, 2.6, 2.9, 10), Color("#FB7185"))
-	elif visual_pose in ["eat", "drink_water"]:
-		var e_cyc := fmod(_pose_elapsed, 1.32)
-		if e_cyc < 0.46:
-			# Dipping into bowl: lapping pink tongue & nibbling mouth!
-			var lap := absf(sin(_time * 16.0))
-			canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 10.6) + nc, 2.8, 2.2 + lap * 1.1, 10), Color("#F43F5E"))
-			canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 12.2 + lap * 1.4) + nc, 2.2, 2.4, 10), Color("#FB7185"))
-		elif e_cyc < 1.02:
-			# Rhythmic happy munch-chew!
-			var ch_open := maxf(0.0, sin(_time * 13.0))
-			if ch_open > 0.35:
-				canvas.draw_colored_polygon(_ellipse_points(Vector2(0, 10.2) + nc, 2.6, 1.4 + ch_open * 1.4, 10), Color("#FB7185"))
-			else:
-				canvas.draw_arc(Vector2(-2.2, 9.1) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.3, true)
-				canvas.draw_arc(Vector2(2.2, 9.1) + nc, 2.2, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.3, true)
-		else:
-			# Cute lip-licking pink tongue!
-			var lk_x := sin(((e_cyc - 1.02) / 0.30) * PI) * 2.4
-			canvas.draw_arc(Vector2(-2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
-			canvas.draw_arc(Vector2(2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
-			canvas.draw_colored_polygon(_ellipse_points(Vector2(lk_x, 11.4) + nc, 2.5, 2.3, 10), Color("#FB7185"))
-	elif visual_pose in ["scared_hide", "falling", "sneeze"]:
-		canvas.draw_circle(Vector2(0, 10.4) + nc, 2.5, Color("#FB7185"))
-	else:
-		canvas.draw_arc(Vector2(-2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
-		canvas.draw_arc(Vector2(2.1, 9.1) + nc, 2.1, 0.08 * PI, 0.92 * PI, 10, mouth_col, 1.25, true)
-
-	# Module 4: 3-Tier Dynamic 2.5D Whiskers (upper/mid/lower vibrissae coupled to breathing & curious sniffing!)
-	var wc := Color(str(coat["whisker_color"])) if coat.has("whisker_color") else Color(out.r, out.g, out.b, 0.50)
-	var w_flare := _facial_layer.whisker_fan * 0.85
-	for side: float in [-1.0, 1.0]:
-		var w_scale := 1.0 + side * _head_look_25d.x * 0.16
-		var w_start := Vector2(side * 13.6, 4.4) + p25 * 0.85
-		canvas.draw_line(w_start, w_start + Vector2(side * 9.2 * w_scale, -2.0 - w_flare), wc, 0.92, true)
-		canvas.draw_line(w_start + Vector2(0.0, 2.0), w_start + Vector2(side * 10.0 * w_scale, 1.4 - w_flare * 0.55), wc, 0.95, true)
-		canvas.draw_line(w_start + Vector2(-side * 0.4, 4.0), w_start + Vector2(side * 8.4 * w_scale, 4.8 - w_flare * 0.25), wc, 0.85, true)
-
-	if visual_pose == "celebrate_catch":
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(10, 13), 7.8, 4.6, 12), Color("#94A3B8"))
-		canvas.draw_circle(Vector2(13, 10), 2.8, Color("#F9A8D4"))
-
-	if accessories.has("pixel_shades"):
-		canvas.draw_rect(Rect2(-18.0, -3.5, 14.5, 8.8), Color("#111827"), true)
-		canvas.draw_rect(Rect2(3.5, -3.5, 14.5, 8.8), Color("#111827"), true)
-		canvas.draw_rect(Rect2(-3.5, -1.5, 7.0, 2.5), Color("#111827"), true)
-		canvas.draw_rect(Rect2(-15.5, -1.5, 3.5, 2.0), Color.WHITE, true)
-		canvas.draw_rect(Rect2(5.5, -1.5, 3.5, 2.0), Color.WHITE, true)
-	elif accessories.has("round_glasses"):
-		canvas.draw_arc(Vector2(-10.5, 2.0), 6.8, 0, TAU, 18, Color("#D97706"), 1.8, true)
-		canvas.draw_arc(Vector2(10.5, 2.0), 6.8, 0, TAU, 18, Color("#D97706"), 1.8, true)
-		canvas.draw_line(Vector2(-3.7, 2.0), Vector2(3.7, 2.0), Color("#D97706"), 1.6, true)
-
-	if accessories.has("orange_hat"):
-		canvas.draw_circle(Vector2(0, -26.5), 8.8, Color("#FB923C"))
-		canvas.draw_arc(Vector2(0, -26.5), 8.8, 0, TAU, 16, Color("#9A3412"), 1.5, true)
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(5, -34.5), 5.2, 2.8, 10), Color("#22C55E"))
-	elif accessories.has("detective_hat"):
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, -24), 16.0, 7.8, 16), Color("#92400E"))
-		canvas.draw_rect(Rect2(-20, -23, 40, 4.5), Color("#78350F"), true)
-	elif accessories.has("crown_mini"):
-		var cr := PackedVector2Array([Vector2(-9.5, -21), Vector2(-10.5, -33), Vector2(-4, -27), Vector2(0, -35), Vector2(4, -27), Vector2(10.5, -33), Vector2(9.5, -21)])
-		canvas.draw_colored_polygon(cr, Color("#FACC15"))
-		canvas.draw_polyline(cr + PackedVector2Array([cr[0]]), Color("#B45309"), 1.6, true)
-	elif accessories.has("leaf_sprout"):
-		var sway := sin(_time * 4.0) * 3.0
-		canvas.draw_line(Vector2(0, -21), Vector2(sway * 0.5, -33), Color("#16A34A"), 2.2, true)
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(-5 + sway, -34), 5.5, 3.0, 10), Color("#4ADE80"))
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(5 + sway, -34), 5.5, 3.0, 10), Color("#22C55E"))
-	elif accessories.has("witch_hat"):
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(0, -21), 21.0, 5.2, 16), Color("#312E81"))
-		canvas.draw_colored_polygon(PackedVector2Array([Vector2(-12, -22), Vector2(12, -22), Vector2(4, -45)]), Color("#3730A3"))
-		canvas.draw_rect(Rect2(-10, -26, 20, 3.5), Color("#F59E0B"), true)
+	CatFaceRenderer.draw_face_and_headgear(canvas, self, _head_side_profile_mix)
 
 func _draw_eating_dish_prop(canvas: Node2D) -> void:
 	CatLayerRenderer.draw_eating_dish_prop(canvas, visual_pose, cat_snapshot, _pose_elapsed, _time)

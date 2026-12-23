@@ -129,8 +129,14 @@ func eval_foot(idx: int, body_profile: Dictionary) -> Dictionary:
 
 	var base_u := fposmod(stride_dist / cycle_len, 1.0)
 	var u := fposmod(base_u + float(phases[idx]), 1.0)
-	var stride_span := maxf(duty * cycle_len, cycle_len * 0.54)
-	var half_stride := 0.5 * stride_span * debug_stride_mult
+	var is_gal := (gait_mode == "gallop")
+	var is_front := (idx == 1 or idx == 3)
+	var stance_span := maxf(duty * cycle_len, cycle_len * (0.28 if is_gal else 0.54))
+	var half_stance := 0.5 * stance_span * debug_stride_mult
+	# In authentic feline gallop, airborne swing sweeps dramatically wider than stance:
+	# Forelegs reach forward (+10px) under the chin; hindlegs thrust powerfully back (-10px) then gather deeply under belly!
+	var gal_reach_fwd := (half_stance + (9.5 if is_front else 6.5)) if is_gal else half_stance
+	var gal_reach_back := (-half_stance - (6.0 if is_front else 10.5)) if is_gal else -half_stance
 	var foot_dx := 0.0
 	var lift := 0.0
 	var swing_u := -1.0
@@ -139,15 +145,32 @@ func eval_foot(idx: int, body_profile: Dictionary) -> Dictionary:
 
 	if u < duty:
 		stance_s = u / duty
-		foot_dx = lerpf(half_stride, -half_stride, stance_s)
+		foot_dx = lerpf(half_stance, -half_stance, stance_s)
 		if stance_s > 0.82:
 			toe_off_roll = (stance_s - 0.82) / 0.18
-			lift = toe_off_roll * 1.1
+			lift = toe_off_roll * (1.8 if is_gal else 1.1)
 	else:
 		swing_u = (u - duty) / maxf(0.01, 1.0 - duty)
-		var carry := swing_u * swing_u * (3.0 - 2.0 * swing_u)
-		foot_dx = lerpf(-half_stride, half_stride, carry)
-		lift = sin(pow(swing_u, 0.82) * PI) * lift_h
+		if is_gal:
+			# Authentic feline gallop ballistic swing arc:
+			# Early swing follows through backward/upward, mid-swing tucks high, late swing whips cleanly forward to touchdown!
+			if swing_u < 0.24:
+				var f_u := swing_u / 0.24
+				foot_dx = lerpf(-half_stance, gal_reach_back, sin(f_u * PI * 0.5))
+				lift = sin(f_u * PI * 0.5) * lift_h * (0.55 if is_front else 0.72)
+			elif swing_u < 0.82:
+				var m_u := (swing_u - 0.24) / 0.58
+				var sm := m_u * m_u * (3.0 - 2.0 * m_u)
+				foot_dx = lerpf(gal_reach_back, gal_reach_fwd, sm)
+				lift = lerpf(lift_h * 0.65, lift_h, sin(m_u * PI))
+			else:
+				var l_u := (swing_u - 0.82) / 0.18
+				foot_dx = lerpf(gal_reach_fwd, half_stance, l_u)
+				lift = (1.0 - l_u) * lift_h * 0.52
+		else:
+			var carry := swing_u * swing_u * (3.0 - 2.0 * swing_u)
+			foot_dx = lerpf(-half_stance, half_stance, carry)
+			lift = sin(pow(swing_u, 0.82) * PI) * lift_h
 
 	var rest_stagger: Array[float] = [2.4, -1.8, -2.4, 1.8]
 	var blended_dx := lerpf(rest_stagger[idx], foot_dx, walk_blend)
@@ -180,15 +203,25 @@ func compute_body_motion(body_profile: Dictionary, phys_vx: float) -> Dictionary
 	var st_cnt := get_stance_count(body_profile)
 	var flight_f := (1.0 if (is_gal and st_cnt == 0 and walk_blend > 0.4) else 0.0)
 	var vert: float
+	var pitch_v: float
+	var stretch_v: float
 	if is_gal:
-		var flight_lift := flight_f * 4.8 * walk_blend
-		vert = (-maxf(0.0, sin(ang * 2.0)) * clampf(absf(phys_vx) * 0.025, 2.4, 6.2) * walk_blend) - flight_lift
+		# Authentic rotary gallop spinal coupling:
+		# Hind push-off (ang ~ 0.1..1.5) -> nose-up & stretched extended flight -> forepaw catch (ang ~ 3.2..4.5) -> nose-down & arched gathered flight!
+		var ext_wave := sin(ang - 0.35)
+		var pitch_wave := -cos(ang - 0.55)
+		var flight_lift := flight_f * 5.2 * walk_blend
+		vert = (-maxf(0.0, sin(ang * 2.0 - 0.4)) * clampf(absf(phys_vx) * 0.032, 3.2, 7.2) * walk_blend) - flight_lift
+		pitch_v = pitch_wave * 0.115 * walk_blend
+		stretch_v = ext_wave * 0.095 * walk_blend
 	else:
 		vert = -absf(sin(ang)) * float(CatConfig.MOVEMENT["body_bounce"]) * walk_blend
+		pitch_v = sin(ang) * 0.016 * walk_blend
+		stretch_v = cos(ang) * 0.012 * walk_blend
 	return {
 		"vertical_offset": vert,
-		"pitch": (cos(ang) * 0.068 if is_gal else sin(ang) * 0.016) * walk_blend,
-		"spine_stretch": (sin(ang) * 0.082 if is_gal else cos(ang) * 0.012) * walk_blend,
+		"pitch": pitch_v,
+		"spine_stretch": stretch_v,
 		"flight_factor": flight_f,
 		"head_stabilization": float(CatConfig.MOVEMENT["head_stability"]) * intensity,
 		"tail_follow": float(CatConfig.ANIMATION["tail_inertia"])

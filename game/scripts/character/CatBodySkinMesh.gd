@@ -163,21 +163,26 @@ func deform_skinned_torso(
 	var wb := walk_blend
 
 	# Compute 4 spine bone live local displacements [Pelvis, Spine, Chest, Neck]
-	var wave_amp := lerpf(1.25, 2.95, gal_m) * wb
-	var flex_amp := lerpf(0.55, 2.65, gal_m) * wb
+	var wave_amp := lerpf(1.25, 3.6, gal_m) * wb
+	var flex_amp := lerpf(0.55, 5.2, gal_m) * wb
 	var drop_land := landing_compression * 5.8 + crouch_depth * 6.5
+	# Authentic rotary gallop spinal flexion-extension:
+	# Extended phase (sin(g_ang - 0.35) > 0): pelvis pushes back, chest reaches forward, back flattens sleek!
+	# Gathered phase (sin(g_ang - 0.35) < 0): pelvis & chest draw together, mid-spine arches upward!
+	var gal_ext := sin(g_ang - 0.35) * gal_m * wb
+	var gal_gather_arch := maxf(0.0, -gal_ext) * 4.4
 
 	var d_pelvis := Vector2(
-		-sin(g_ang) * flex_amp * 0.55 - brake_lean * 2.2,
-		sin(g_ang - 0.3) * wave_amp * 0.70 + drop_land * 0.45
+		-gal_ext * flex_amp * 0.72 - sin(g_ang) * 0.55 * wb * (1.0 - gal_m) - brake_lean * 2.2,
+		sin(g_ang - 0.3) * wave_amp * 0.65 + drop_land * 0.45
 	)
 	var d_spine := Vector2(
 		0.0,
-		sin(g_ang - 1.1) * wave_amp + drop_land * 0.78
+		sin(g_ang - 1.1) * wave_amp - gal_gather_arch + drop_land * 0.78
 	)
 	var d_chest := Vector2(
-		sin(g_ang) * flex_amp * 0.55 + brake_lean * 1.8,
-		sin(g_ang - 2.0) * wave_amp * 0.80 + drop_land * 1.05
+		gal_ext * flex_amp * 0.72 + sin(g_ang) * 0.55 * wb * (1.0 - gal_m) + brake_lean * 1.8,
+		sin(g_ang - 2.0) * wave_amp * 0.75 + drop_land * 1.05
 	)
 	# Subtle continuous neck traction toward live head position (eliminates rigid head-on-stick look!)
 	var neck_pull := Vector2(

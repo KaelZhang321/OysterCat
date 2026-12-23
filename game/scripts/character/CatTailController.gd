@@ -104,6 +104,10 @@ func step(
 		elif is_hunting:
 			var tip_flick := sin(time_sec * 7.8) * 4.2 if i >= 5 else 0.0
 			seg = Vector2(-6.5, -0.5 + tip_flick * 0.4)
+		elif visual_pose in ["run", "zoomies", "chase_mouse"]:
+			# Aerodynamic horizontal streaming balance rudder during high-speed gallop (NEVER an upright flagpole!)
+			var ripple := sin(time_sec * 9.0 - frac * 3.2) * 1.15 * frac
+			seg = Vector2(-6.8, -0.35 + ripple)
 		elif torso_pose == "walk" and tail_mode == "question_mark":
 			var q_x := (-2.2 if frac < 0.65 else 3.8)
 			var q_y := (-6.6 if frac < 0.72 else -2.2)

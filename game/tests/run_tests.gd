@@ -1382,6 +1382,59 @@ func _test_scene_and_shader_load() -> void:
 		var rad_left := CatHabitMemory.evaluate_unilateral_radar_ears(Vector2(200.0, 700.0), Vector2(360.0, 700.0), 0.05, Vector2(380.0, 720.0), 1.0, 0.0, 0.0)
 		_assert(not fav_spot.is_empty() and absf(float(fav_spot["x"]) - 427.5) < 25.0 and r_s1 == "knead" and r_s2 == "sun_sprawl" and r_s3 == "sleep" and groom_sides.has("near") and groom_sides.has("far") and groom_sides.has("chest") and rad_left.x < -24.0 and absf(rad_left.y) < 1.0, "Module 5: Habit Memory recalls favorite throne, executes Knead->Sprawl->Sleep ritual, 3-cycle 2-sided groom & unilateral radar ear", "rad_l=%.1f rad_r=%.1f" % [rad_left.x, rad_left.y])
 
+		# Verify Head 3/4 Sculpting & Athletic Rotary Gallop Overhaul
+		# 1) Sleek feline head proportion (no wide pancake head) + genuine 3/4 muzzle projection during locomotion
+		var sk_hd := SkinSpec.built_in_skins()[0]
+		var h_mesh := CatFaceRenderer.build_head_mesh(sk_hd)
+		var h_poly: PackedVector2Array = h_mesh["polygon"]
+		var h_min_x := INF; var h_max_x := -INF; var h_min_y := INF; var h_max_y := -INF
+		for hp in h_poly:
+			h_min_x = minf(h_min_x, hp.x); h_max_x = maxf(h_max_x, hp.x)
+			h_min_y = minf(h_min_y, hp.y); h_max_y = maxf(h_max_y, hp.y)
+		var head_aspect := (h_max_x - h_min_x) / maxf(1.0, h_max_y - h_min_y)
+		var h34_res := CatFaceRenderer.apply_34_skull_profile(h_poly, 0.78, sk_hd)
+		var h34_poly: PackedVector2Array = h34_res["polygon"]
+		var h34_max_x := -INF
+		for hp34 in h34_poly:
+			h34_max_x = maxf(h34_max_x, hp34.x)
+		_assert(head_aspect <= 1.25 and h34_poly.size() == h_poly.size() and h34_max_x > h_max_x + 0.8, "Head Overhaul: sleek upright feline skull proportion & genuine 3/4 facing muzzle projection", "aspect=%.2f dx=%.2fpx" % [head_aspect, h34_max_x - h_max_x])
+
+		# 2) Athletic Rotary Gallop: wide sweep reach, full spinal stretch/arch & pitch rocking, and horizontal streaming balance tail
+		var gc_sprint := CatGaitController.new()
+		gc_sprint.gait_mode = "gallop"
+		gc_sprint.walk_blend = 1.0
+		gc_sprint.speed_norm = 1.0
+		var gal_cl := gc_sprint.cycle_length_for(bp_s2)
+		var min_stretch := INF; var max_stretch := -INF; var min_pitch := INF; var max_pitch := -INF; var max_fore_x := -INF
+		for gi2 in range(32):
+			gc_sprint.stride_dist = float(gi2) * (gal_cl / 32.0)
+			var bm_g := gc_sprint.compute_body_motion(bp_s2, 215.0)
+			min_stretch = minf(min_stretch, float(bm_g["spine_stretch"]))
+			max_stretch = maxf(max_stretch, float(bm_g["spine_stretch"]))
+			min_pitch = minf(min_pitch, float(bm_g["pitch"]))
+			max_pitch = maxf(max_pitch, float(bm_g["pitch"]))
+			max_fore_x = maxf(max_fore_x, (gc_sprint.eval_foot(3, bp_s2)["pos"] as Vector2).x)
+		var tail_gal := CatTailController.new()
+		var t_gal_out := {}
+		for _tg in range(18):
+			t_gal_out = tail_gal.step(0.04, float(_tg) * 0.04, "zoomies", "walk", sk_hd, bp_s2, {"tail_mode": "neutral", "piloerection": 0.0}, 215.0, 1.0, {})
+		var t_gal_pts: PackedVector2Array = t_gal_out["points"]
+		var gal_tail_dy := absf(t_gal_pts[6].y - t_gal_pts[0].y)
+		_assert(gal_cl >= 80.0 and (max_stretch - min_stretch) > 0.14 and (max_pitch - min_pitch) > 0.16 and max_fore_x > 36.0 and gal_tail_dy < 16.0, "Gallop Overhaul: wide stride sweep, dynamic spine flex/pitch rocking & horizontal streaming balance tail", "cl=%.1f str=%.2f pit=%.2f tail_dy=%.1f" % [gal_cl, max_stretch - min_stretch, max_pitch - min_pitch, gal_tail_dy])
+
+		# 3) Live rig transitions 3/4 head profile automatically between zoomies (high) and sit (front-facing)
+		org_cat["state"] = "zoomies"
+		org_cat["vx"] = 215.0
+		for _hi in range(12):
+			inst._process(0.05)
+		var mix_run := rig._head_side_profile_mix
+		org_cat["state"] = "sit"
+		org_cat["vx"] = 0.0
+		for _hi2 in range(16):
+			inst._process(0.05)
+		var mix_sit := rig._head_side_profile_mix
+		_assert(mix_run > 0.45 and mix_sit < 0.20, "Head Overhaul: live rig smoothly switches between 3/4 locomotion profile and front-facing sit gaze", "run=%.2f sit=%.2f" % [mix_run, mix_sit])
+
 		inst._dashboard.open_centered(Vector2(1440, 820))
 		inst._dashboard._process(0.016)
 		inst._dashboard.close_panel()
