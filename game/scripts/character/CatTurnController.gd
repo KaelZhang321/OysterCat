@@ -42,10 +42,16 @@ func step(dt: float, target_facing_right: bool, custom_duration: float = 0.42) -
 	turn_duration = maxf(0.18, custom_duration)
 
 	if target_facing_right != desired_right:
+		var target_sign := 1.0 if target_facing_right else -1.0
 		desired_right = target_facing_right
-		turn_timer = turn_duration
-		switched = false
-		started_turn = true
+		if not switched and is_equal_approx(target_sign, visual_facing_sign):
+			# Direction reversed back to current visual facing before midpoint: unwind smoothly instead of restarting a redundant flip
+			switched = true
+			turn_timer = minf(turn_timer, turn_duration * 0.22)
+		else:
+			turn_timer = turn_duration
+			switched = false
+			started_turn = true
 
 	head_lead_25d = 0.0
 	front_step_lift = 0.0
