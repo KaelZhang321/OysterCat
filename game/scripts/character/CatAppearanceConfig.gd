@@ -13,8 +13,8 @@ extends Resource
 @export_group("Legs (Fixed Anatomical Lengths)")
 @export_range(0.6, 1.3) var foreleg_length: float = 1.0
 @export_range(0.6, 1.3) var hindleg_length: float = 1.05
-@export var fore_upper_len: float = 14.2     # Humerus (Shoulder -> Elbow) — graceful sleek feline foreleg!
-@export var fore_lower_len: float = 14.5     # Radius/Ulna (Elbow -> Wrist)
+@export var fore_upper_len: float = 14.8     # Humerus (Shoulder -> Elbow) — graceful sleek feline foreleg!
+@export var fore_lower_len: float = 15.0     # Radius/Ulna (Elbow -> Wrist)
 @export var fore_paw_len: float = 4.4        # Metacarpal + Paw (Wrist -> Paw tip)
 @export var hind_femur_len: float = 10.4     # Femur (Hip -> Stifle)
 @export var hind_tibia_len: float = 13.4     # Tibia (Stifle -> Hock)
