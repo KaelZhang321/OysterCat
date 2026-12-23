@@ -576,6 +576,13 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 			_set_bubble(cat, "哎呀脚下支撑移走啦!!", 2.8)
 			return
 		active_surface = contact
+		# Sprint 5: Perched Ledge Edge Awareness (stop, peek, or turn inward before hitting invisible edge!)
+		var edge_info := environment_ctrl.evaluate_edge_proximity(float(cat["x"]), float(cat["y"]), str(contact.get("id", "")), bool(cat.get("facing_right", true)))
+		if bool(edge_info.get("near_edge", false)) and absf(float(cat.get("vx", 0.0))) > 8.0:
+			cat["target_x"] = float(edge_info.get("safe_center_x", cat["x"]))
+			cat["vx"] = 0.0
+			cat["facing_right"] = float(cat["target_x"]) >= float(cat["x"])
+			_set_bubble(cat, "窗边有点高，往里走点~", 2.4)
 	elif st == "ride_vacuum":
 		var vac_surf: Dictionary = {}
 		for s in active_physics_surfaces:
@@ -760,7 +767,7 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 	elif st == "run":
 		move_speed = float(CatConfig.MOVEMENT["trot_speed"])
 		move_accel = CatPhysicsSolver.RUN_ACCEL
-	elif st in ["head_pat", "belly_roll", "belly_bask", "bunny_kick", "face_wash", "knead", "chin_scratch", "yawn", "sneeze", "blep", "scratch_ear", "chase_tail"]:
+	elif st in ["head_pat", "belly_roll", "belly_bask", "bunny_kick", "face_wash", "knead", "chin_scratch", "yawn", "sneeze", "blep", "scratch_ear", "chase_tail", "shake_body", "curious_tilt", "rub_edge"]:
 		move_speed = 0.0
 
 	CatPhysicsSolver.step_ground_locomotion(cat, float(cat["target_x"]), move_speed, move_accel, dt, world_width, active_surface)
@@ -833,7 +840,7 @@ func _step_cat(idx: int, dt: float, hour: int, has_auto_feed: bool, has_auto_cle
 			_rng,
 			window_perch_edges,
 			bool(save_data["settings"].get("allow_window_perching", true)),
-			sunspot_x
+			environment_ctrl.get_reachable_sunlight_x(float(cat.get("y", 0.0)))
 		)
 		if str(dec.get("kind", "")) == "hop_off":
 			cat["state"] = "falling"
@@ -1790,7 +1797,7 @@ func adopt_new_cat(cat_name: String, skin_id: String) -> bool:
 	save_data["fish_coins"] = int(save_data["fish_coins"]) - ADOPT_COST
 	var trimmed := cat_name.strip_edges()
 	var final_name := trimmed if not trimmed.is_empty() else "小咪%d" % ((save_data["cats"] as Array).size() + 1)
-	var new_cat := _create_cat_dict(final_name, skin_id, Personality.create_random(_rng))
+	var new_cat := _create_cat_dict(final_name, skin_id, CatPersonalityConfig.create_for_breed(skin_id, _rng, 10.0))
 	(save_data["cats"] as Array).append(new_cat)
 	selected_cat_id = str(new_cat["id"])
 	var tags := " / ".join(Personality.trait_tags(new_cat["personality"]))
@@ -1861,6 +1868,18 @@ func set_cat_bcs(cat_id: String, new_bcs: float) -> bool:
 		return false
 	var cat: Dictionary = save_data["cats"][idx]
 	cat["body_condition"] = clampf(new_bcs, 3.6, 7.2)
+	save_now()
+	state_changed.emit()
+	return true
+
+func set_cat_personality(cat_id: String, overrides: Dictionary) -> bool:
+	var idx := get_cat_index(cat_id)
+	if idx < 0:
+		return false
+	var p: Dictionary = save_data["cats"][idx]["personality"]
+	for k in ["courage", "sociability", "activity", "curiosity", "appetite"]:
+		if overrides.has(k):
+			p[k] = clampf(float(overrides[k]), -50.0, 50.0)
 	save_now()
 	state_changed.emit()
 	return true

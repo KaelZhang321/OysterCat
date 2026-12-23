@@ -258,6 +258,22 @@ static func decide_next_action(
 		"sneeze", 4.0, 1.0, 1.0, 1.0, _cd(cooldowns, "sneeze"),
 		float(cat["x"]), 0.0, 2.2, "", "阿嚏!!"
 	))
+	candidates.append(_score_candidate(
+		"shake_body", 6.5, 1.3 if float(needs["hygiene"]) < 78.0 else 0.9,
+		1.0, 1.0, _cd(cooldowns, "shake_body"),
+		float(cat["x"]), 0.0, 2.4, "", "抖抖毛毛~"
+	))
+	candidates.append(_score_candidate(
+		"curious_tilt", 7.8, 1.2 if float(needs["energy"]) > 40.0 else 0.7,
+		Personality.multiplier(float(p["curiosity"]), 0.95), 1.0, _cd(cooldowns, "curious_tilt"),
+		float(cat["x"]), 0.0, 3.8, "", "歪头好奇观察~"
+	))
+	var edge_x := 82.0 if float(cat["x"]) < world_width * 0.5 else (world_width - 82.0)
+	candidates.append(_score_candidate(
+		"rub_edge", 6.2, 1.3 if float(needs["mood"]) > 62.0 else 0.5,
+		Personality.multiplier(float(p["sociability"]), 0.85), 1.0, _cd(cooldowns, "rub_edge"),
+		edge_x, 0.0, 4.2, "", "拿小脸蹭蹭屏幕边~"
+	))
 
 	# 13. Sunspot Napping (Daytime warm sunbeam puddle!)
 	if sunspot_x > 60.0 and sunspot_x < world_width - 60.0:

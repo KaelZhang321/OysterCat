@@ -163,3 +163,38 @@ static func sync_skeleton_two_bone_ik_flip(skeleton: Skeleton2D, is_flipped: boo
 		var mod := stack.get_modification(i)
 		if mod is SkeletonModification2DTwoBoneIK:
 			mod.flip_bend_direction = is_flipped
+
+## Computes digitigrade paw tilt angle (radians in cat local space) aligned to any terrain surface normal!
+## A flat floor (0, -1) yields 0.0 rad; a 30-degree slope yields +/-0.5236 rad smoothly clamped to +/-45 deg.
+static func compute_paw_slope_angle(surface_normal: Vector2, facing_sign: float = 1.0) -> float:
+	if surface_normal.length_squared() < 0.0001:
+		return 0.0
+	var n := surface_normal.normalized()
+	# In Godot 2D, Vector2.UP = (0, -1) has angle -PI/2; tangent angle = n.angle() + PI/2
+	var raw_ang := wrapf(n.angle() + PI * 0.5, -PI, PI)
+	var local_ang := raw_ang * (1.0 if facing_sign >= 0.0 else -1.0)
+	return clampf(local_ang, -0.785, 0.785)
+
+## Strictly Fixed-Bone-Length 3-Segment Climbing Claw-Hold IK (ZERO rotated walking, ZERO bone stretching!)
+## Places the paw tip on the vertical window-frame / tree-trunk claw hold while keeping bone lengths constant.
+static func solve_climb_claw_chain(
+	root: Vector2,
+	claw_target: Vector2,
+	lengths: Vector3,
+	is_fore: bool,
+	max_reach_ratio: float = 0.96
+) -> Array[Vector2]:
+	var l0 := maxf(4.0, lengths.x)
+	var l1 := maxf(4.0, lengths.y)
+	var l2 := maxf(2.0, lengths.z)
+	# Claw grips inward toward the vertical wall (+X) slightly angled upward to hook into the surface
+	var paw_dir := Vector2(0.88, -0.47).normalized() if is_fore else Vector2(0.92, 0.39).normalized()
+	var paw_vec := paw_dir * l2
+	var wrist_tgt := claw_target - paw_vec
+	# Forelimb elbow bends outward/down (+1.0), hindlimb knee bends outward/down (+1.0)
+	var bend_dir := 1.0 if is_fore else -1.0
+	var sub := solve_two_bone_fixed(root, wrist_tgt, l0, l1, bend_dir, max_reach_ratio)
+	var joint := sub[1]
+	var wrist := sub[2]
+	var claw := wrist + paw_vec
+	return [root, joint, wrist, claw]

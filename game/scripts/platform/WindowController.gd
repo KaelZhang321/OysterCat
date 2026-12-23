@@ -112,7 +112,18 @@ func set_battery_saver(enabled: bool) -> void:
 	apply_fps_policy()
 
 func apply_fps_policy() -> void:
-	Engine.max_fps = 30 if battery_saver_mode else 60
+	if battery_saver_mode:
+		Engine.max_fps = 30
+		return
+	# Sprint 6: Adaptive ProMotion high-refresh support (60Hz..120Hz) paired with physics interpolation!
+	if _headless:
+		Engine.max_fps = 60
+		return
+	var hz := DisplayServer.screen_get_refresh_rate(current_screen_index)
+	if hz >= 90.0:
+		Engine.max_fps = mini(120, int(round(hz)))
+	else:
+		Engine.max_fps = 60
 
 func get_local_mouse_position() -> Vector2:
 	if _headless:

@@ -718,7 +718,7 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	_stride_dist = _gait_ctrl.stride_dist
 	_walk_blend = _gait_ctrl.walk_blend
 	_gait_mode = _gait_ctrl.gait_mode
-	_sync_live_ik_and_skeleton(is_walking, is_airborne, phys_vx)
+	_sync_live_ik_and_skeleton(is_walking, is_airborne, phys_vx, is_climbing)
 	if _skeleton_rig != null:
 		_skeleton_rig.travel_state(visual_pose, _gait_mode)
 
@@ -941,6 +941,25 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 				var sn := sin(_time * 9.0)
 				target_h_pos = Vector2(8.0 + sn * 2.2, -57.5 + absf(sn) * 2.2)
 				target_h_rot = 0.20 * sn
+			"shake_body":
+				var sh := sin(_time * 26.0)
+				target_t_scale = Vector2(1.0 + sh * 0.055, 1.0 - sh * 0.045)
+				target_t_rot = sh * 0.10
+				target_h_pos = Vector2(5.0 + sh * 3.8, -59.0 + absf(sh) * 1.4)
+				target_h_rot = sh * 0.28
+				_ear_l_twitch = maxf(_ear_l_twitch, absf(sh) * 0.95)
+				_ear_r_twitch = maxf(_ear_r_twitch, absf(sh) * 0.95)
+			"curious_tilt":
+				var ct := sin(_time * 1.8)
+				target_t_scale = Vector2(0.99, 1.02 + breath)
+				target_h_pos = Vector2(6.5, -60.5 + ct * 0.9)
+				target_h_rot = 0.36 + ct * 0.05
+			"rub_edge":
+				var rb := sin(_time * 3.6)
+				target_t_scale = Vector2(1.04 + rb * 0.03, 0.97)
+				target_t_rot = 0.06 + rb * 0.05
+				target_h_pos = Vector2(14.5 + rb * 4.5, -52.5 + absf(rb) * 2.5)
+				target_h_rot = -0.18 + rb * 0.22
 			"blep":
 				target_h_pos = Vector2(5.0, -61.0)
 				target_h_rot = 0.07
@@ -1089,9 +1108,21 @@ static func compute_interpolated_pos(cat: Dictionary, floor_y: float, alpha: flo
 	var a := clampf(alpha, 0.0, 1.0)
 	return Vector2(lerpf(px, cur_x, a), floor_y - lerpf(py, cur_y, a))
 
-## Single Authoritative World-Locked FootPlacement + Fixed-Length IK + Skeleton2D Sync!
-func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: float = 0.0) -> void:
-	if is_walking and not is_airborne:
+## Single Authoritative World-Locked FootPlacement + Fixed-Length IK + Climb Claw-Hold IK + Skeleton2D Sync!
+func _sync_live_ik_and_skeleton(is_walking: bool, is_airborne: bool, phys_vx: float = 0.0, is_climbing: bool = false) -> void:
+	if is_climbing:
+		_foot_placement.reset()
+		var claw_holds := EnvironmentController.compute_climb_claw_holds(_gait_phase, bool(cat_snapshot.get("climb_side_left", true)))
+		var climb_roots: Array[Vector2] = [Vector2(2.0, -18.0), Vector2(8.0, -48.0), Vector2(-3.0, -17.0), Vector2(4.0, -47.0)]
+		var f_lens := appearance_config.get_fore_lengths() if appearance_config != null else Vector3(13.9, 14.3, 4.6)
+		var h_lens := appearance_config.get_hind_lengths() if appearance_config != null else Vector3(10.2, 13.2, 12.2)
+		var mr := appearance_config.max_reach_ratio if appearance_config != null else 0.96
+		for i in range(4):
+			var is_f := (i == 1 or i == 3)
+			var raw_c := CatIKController.solve_climb_claw_chain(climb_roots[i], claw_holds[i], f_lens if is_f else h_lens, is_f, mr)
+			_debug_leg_chains[i] = _limb_blender.blend_chain(i, raw_c)
+			_debug_leg_stance[i] = true
+	elif is_walking and not is_airborne:
 		_foot_placement.begin_frame()
 		for i in range(4):
 			var raw_ev := _eval_hildebrand_foot(i)
@@ -1143,46 +1174,10 @@ func _draw_digitigrade_leg(
 	sock_color: Color,
 	outline: Color,
 	paw_curl: float = 0.0,
-	seamless_top: bool = true
+	seamless_top: bool = true,
+	slope_angle: float = 0.0
 ) -> void:
-	var is_cyber := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
-	var stroke := 0.85 if is_cyber else 0.95
-	var eff_outline := Color("#2F3B57", 0.78) if is_cyber else outline
-	var p0 := pts[0]
-	var p1 := pts[1]
-	var p2 := pts[2]
-	var p3 := pts[3]
-	var w0 := widths[0] * 0.82
-	var w1 := widths[1] * 0.82
-	var w2 := widths[2] * 0.84
-	var w3 := widths[3] * 0.84
-	var sock_mid := p2.lerp(p3, 0.42)
-	var w_sock := lerpf(w2, w3, 0.42)
-	var paw_tip := p3 + Vector2(lerpf(2.2, -1.0, paw_curl), lerpf(0.6, 1.4, paw_curl))
-
-	if stroke > 0.01:
-		if not seamless_top:
-			_draw_tapered_segment(canvas, p0, p1, w0 + stroke, w1 + stroke, eff_outline, true, true)
-		else:
-			var mid01 := p0.lerp(p1, 0.48)
-			_draw_tapered_segment(canvas, mid01, p1, lerpf(w0, w1, 0.48) + stroke, w1 + stroke, eff_outline, false, true)
-		_draw_tapered_segment(canvas, p1, p2, w1 + stroke, w2 + stroke, eff_outline, true, true)
-		_draw_tapered_segment(canvas, p2, p3, w2 + stroke, w3 + stroke, eff_outline, true, true)
-		canvas.draw_colored_polygon(_ellipse_points(paw_tip, w3 + stroke + 0.9, w3 * 0.72 + stroke, 12), eff_outline)
-
-	# Seamless organic fur integration at hip/shoulder for near limbs (zero pasted-on outline crease!)
-	if seamless_top:
-		canvas.draw_colored_polygon(_ellipse_points(p0 + Vector2(0.0, 1.0), w0 * 1.35, w0 * 1.15, 14), fill_color)
-	_draw_tapered_segment(canvas, p0, p1, w0, w1, fill_color, true, true)
-	_draw_tapered_segment(canvas, p1, p2, w1, w2, fill_color, true, true)
-	_draw_tapered_segment(canvas, p2, sock_mid, w2, w_sock, fill_color, true, true)
-	_draw_tapered_segment(canvas, sock_mid, p3, w_sock, w3, sock_color, true, true)
-	canvas.draw_colored_polygon(_ellipse_points(paw_tip, w3 + 1.0, w3 * 0.72, 12), sock_color)
-	# Delicate plump cat paw toe creases (soft studio illustration polish!)
-	var toe_col := sock_color.darkened(0.32)
-	toe_col.a = 0.52
-	canvas.draw_line(paw_tip + Vector2(w3 * 0.28, -w3 * 0.10), paw_tip + Vector2(w3 * 0.72, w3 * 0.28), toe_col, 0.85, true)
-	canvas.draw_line(paw_tip + Vector2(-w3 * 0.12, w3 * 0.05), paw_tip + Vector2(w3 * 0.18, w3 * 0.44), toe_col, 0.85, true)
+	CatLayerRenderer.draw_digitigrade_leg(canvas, pts, widths, fill_color, sock_color, outline, str(skin_dict.get("art_overlay", "")) == "cyber_egyptian", paw_curl, seamless_top, slope_angle)
 
 # --- Graceful Anatomically Balanced Feline Gait Evaluator (ZERO jagged crab-kinks!) ---
 ## Returns [foot_offset_x, foot_lift_y, joint_bend_x] for a single leg at phase in [0..TAU].
@@ -1218,16 +1213,7 @@ func _draw_shadow(canvas: Node2D) -> void:
 	canvas.draw_colored_polygon(_ellipse_points(c, rx * 0.66, ry * 0.58, 16), Color(0.06, 0.05, 0.08, 0.14 * sc))
 
 func _draw_back_accessories(canvas: Node2D) -> void:
-	if accessories.has("angel_wings"):
-		var flap := sin(_time * 7.2) * 6.0
-		var wing := PackedVector2Array([Vector2(-4, -40), Vector2(-26, -58 + flap), Vector2(-30, -43 + flap * 0.5), Vector2(-14, -34)])
-		canvas.draw_colored_polygon(wing, Color(1, 1, 1, 0.95))
-		canvas.draw_polyline(wing + PackedVector2Array([wing[0]]), Color("#94A3B8"), 1.6, true)
-	elif accessories.has("hero_cape"):
-		var wave := sin(_time * 8.5) * 4.5
-		var cape := PackedVector2Array([Vector2(10, -42), Vector2(-28, -36 + wave), Vector2(-35, -20 + wave), Vector2(0, -28)])
-		canvas.draw_colored_polygon(cape, Color("#EF4444"))
-		canvas.draw_polyline(cape + PackedVector2Array([cape[0]]), Color("#991B1B"), 1.8, true)
+	CatLayerRenderer.draw_back_accessories(canvas, accessories, _time)
 
 func _draw_feline_leg(
 	canvas: Node2D,
@@ -1242,51 +1228,10 @@ func _draw_feline_leg(
 	show_beans: bool = false,
 	seamless_top: bool = true
 ) -> void:
-	var is_cyber := str(skin_dict.get("art_overlay", "")) == "cyber_egyptian"
-	var w_h := w_hip * 0.78
-	var w_a := w_ankle * 0.84
-	var w_mid := (w_h + w_a) * 0.52
-	var stroke := 0.0 if is_cyber else 0.95
-	var paw_tip := ankle + Vector2(1.8, 0.7)
-	var sock_start := knee.lerp(ankle, 0.55)
-
-	if stroke > 0.01:
-		_draw_tapered_segment(canvas, hip, knee, w_h + stroke, w_mid + stroke, outline, not seamless_top, true)
-		_draw_tapered_segment(canvas, knee, ankle, w_mid + stroke, w_a + stroke, outline, true, true)
-		canvas.draw_colored_polygon(_ellipse_points(paw_tip, w_a + stroke + 0.8, w_a * 0.76 + stroke, 12), outline)
-
-	# Sleek slender tubular feline limb + smooth dipped paw tip (ZERO crab kinks, ZERO clunky boots!)
-	_draw_tapered_segment(canvas, hip, knee, w_h, w_mid, fill_color, true, true)
-	_draw_tapered_segment(canvas, knee, sock_start, w_mid, (w_mid + w_a) * 0.5, fill_color, true, true)
-	_draw_tapered_segment(canvas, sock_start, ankle, (w_mid + w_a) * 0.5, w_a, sock_color, true, true)
-	canvas.draw_colored_polygon(_ellipse_points(paw_tip, w_a + 0.9, w_a * 0.76, 12), sock_color)
-
-	if show_beans:
-		var pad := _coat_color("paw_pad_color", "#F8BBD0")
-		canvas.draw_circle(paw_tip + Vector2(0.2, 0.4), 1.8, pad)
-		canvas.draw_circle(paw_tip + Vector2(-1.2, -0.9), 0.85, pad)
-		canvas.draw_circle(paw_tip + Vector2(0.5, -1.4), 0.85, pad)
-		canvas.draw_circle(paw_tip + Vector2(2.0, -0.8), 0.85, pad)
-	elif not is_cyber:
-		var crease := outline.lerp(sock_color, 0.45)
-		crease.a = 0.65
-		canvas.draw_line(paw_tip + Vector2(w_a * 0.15, w_a * 0.48), paw_tip + Vector2(w_a * 0.35, -w_a * 0.08), crease, 0.78, true)
-		canvas.draw_line(paw_tip + Vector2(w_a * 0.56, w_a * 0.36), paw_tip + Vector2(w_a * 0.70, -w_a * 0.16), crease, 0.75, true)
+	CatLayerRenderer.draw_feline_leg(canvas, hip, knee, ankle, w_hip, w_ankle, fill_color, sock_color, outline, _coat_color("paw_pad_color", "#F8BBD0"), str(skin_dict.get("art_overlay", "")) == "cyber_egyptian", show_beans, seamless_top)
 
 func _draw_tapered_segment(canvas: Node2D, a: Vector2, b: Vector2, ra: float, rb: float, col: Color, cap_a: bool, cap_b: bool) -> void:
-	var d := b - a
-	var length := d.length()
-	if length < 0.001:
-		canvas.draw_circle(a, maxf(ra, rb), col)
-		return
-	var dir := d / length
-	var perp := Vector2(-dir.y, dir.x)
-	var quad := PackedVector2Array([a + perp * ra, b + perp * rb, b - perp * rb, a - perp * ra])
-	canvas.draw_colored_polygon(quad, col)
-	if cap_a:
-		canvas.draw_circle(a, ra, col)
-	if cap_b:
-		canvas.draw_circle(b, rb, col)
+	CatLayerRenderer.draw_tapered_segment(canvas, a, b, ra, rb, col, cap_a, cap_b)
 
 ## FAR LIMBS: Clear 3/4 separation (x = -23 back, x = +21 front; 5px higher perspective ground plane; 16% darker depth shade!)
 func _draw_far_limbs(canvas: Node2D) -> void:
@@ -1326,10 +1271,14 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 			_draw_feline_leg(canvas, Vector2(-20, -20), Vector2(-23, -12), Vector2(-20, -6), 6.0, 3.7, base, sock, out, false, false)
 			_draw_feline_leg(canvas, Vector2(14, -22), Vector2(16, -13), Vector2(17, -6), 5.4, 3.6, base, sock, out, false, false)
 		"climb_vertical":
-			var cf := sin(_gait_phase) * 8.5
-			var cb := sin(_gait_phase + PI * 0.85) * 7.5
-			_draw_feline_leg(canvas, Vector2(10, -50), Vector2(18, -54 + cf * 0.4), Vector2(21, -63 + cf), 5.4, 3.8, base, sock, out, true, false)
-			_draw_feline_leg(canvas, Vector2(2, -16), Vector2(-4, -12 + cb * 0.3), Vector2(16, -8 + cb), 6.2, 3.9, base, sock, out, true, false)
+			if (_debug_leg_chains[0] as Array).size() == 4 and (_debug_leg_chains[1] as Array).size() == 4:
+				_draw_digitigrade_leg(canvas, _debug_leg_chains[0], [5.8, 4.8, 3.8, 3.4], base, sock, out, 0.45, false, -0.75)
+				_draw_digitigrade_leg(canvas, _debug_leg_chains[1], [5.4, 4.4, 3.6, 3.3], base, sock, out, 0.45, false, -0.75)
+			else:
+				var cf := sin(_gait_phase) * 8.5
+				var cb := sin(_gait_phase + PI * 0.85) * 7.5
+				_draw_feline_leg(canvas, Vector2(10, -50), Vector2(18, -54 + cf * 0.4), Vector2(21, -63 + cf), 5.4, 3.8, base, sock, out, true, false)
+				_draw_feline_leg(canvas, Vector2(2, -16), Vector2(-4, -12 + cb * 0.3), Vector2(16, -8 + cb), 6.2, 3.9, base, sock, out, true, false)
 		"belly_up":
 			if visual_pose == "bunny_kick":
 				var kick := sin(_time * 11.0) * 5.8
@@ -1416,10 +1365,14 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 			var elb_p := CatGaitController.solve_two_bone_ik(sh_p, paw_tgt, 13.0, 13.5, -1.0)
 			_draw_feline_leg(canvas, sh_p, elb_p, paw_tgt, 5.6, 3.8, base, belly, out, true, true)
 		"climb_vertical":
-			var cf := sin(_gait_phase + PI) * 8.5
-			var cb := sin(_gait_phase + PI * 1.85) * 7.5
-			_draw_feline_leg(canvas, Vector2(5, -47), Vector2(13, -51 + cf * 0.4), Vector2(18, -60 + cf), 5.8, 4.0, base, belly, out, true, true)
-			_draw_feline_leg(canvas, Vector2(-3, -17), Vector2(-9, -12 + cb * 0.3), Vector2(12, -5 + cb), 6.6, 4.1, base, belly, out, true, true)
+			if (_debug_leg_chains[2] as Array).size() == 4 and (_debug_leg_chains[3] as Array).size() == 4:
+				_draw_digitigrade_leg(canvas, _debug_leg_chains[2], [6.2, 5.0, 4.0, 3.6], base, belly, out, 0.45, true, -0.75)
+				_draw_digitigrade_leg(canvas, _debug_leg_chains[3], [5.6, 4.6, 3.8, 3.5], base, belly, out, 0.45, true, -0.75)
+			else:
+				var cf := sin(_gait_phase + PI) * 8.5
+				var cb := sin(_gait_phase + PI * 1.85) * 7.5
+				_draw_feline_leg(canvas, Vector2(5, -47), Vector2(13, -51 + cf * 0.4), Vector2(18, -60 + cf), 5.8, 4.0, base, belly, out, true, true)
+				_draw_feline_leg(canvas, Vector2(-3, -17), Vector2(-9, -12 + cb * 0.3), Vector2(12, -5 + cb), 6.6, 4.1, base, belly, out, true, true)
 		"belly_up":
 			canvas.draw_colored_polygon(_ellipse_points(Vector2(-3, -14), 17.5, 7.2, 16), _coat_color("belly_color", "#FFF6EB"))
 			if visual_pose == "bunny_kick":
@@ -1553,17 +1506,7 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 		_draw_neck_accessory(canvas, neck)
 
 func _draw_neck_accessory(canvas: Node2D, neck: Vector2) -> void:
-	if accessories.has("red_bell"):
-		canvas.draw_line(neck + Vector2(-11, 0), neck + Vector2(11, 2), Color("#EF4444"), 4.2, true)
-		canvas.draw_circle(neck + Vector2(3, 6), 4.4, Color("#FACC15"))
-		canvas.draw_arc(neck + Vector2(3, 6), 4.4, 0, TAU, 14, Color("#A16207"), 1.3, true)
-	elif accessories.has("bow_tie"):
-		canvas.draw_colored_polygon(PackedVector2Array([neck + Vector2(2, 2), neck + Vector2(-9, -3), neck + Vector2(-9, 7)]), Color("#E11D48"))
-		canvas.draw_colored_polygon(PackedVector2Array([neck + Vector2(2, 2), neck + Vector2(13, -3), neck + Vector2(13, 7)]), Color("#E11D48"))
-		canvas.draw_circle(neck + Vector2(2, 2), 3.3, Color("#9F1239"))
-	elif accessories.has("blue_scarf"):
-		canvas.draw_rect(Rect2(neck + Vector2(-13, -2), Vector2(26, 7.5)), Color("#38BDF8"), true)
-		canvas.draw_rect(Rect2(neck + Vector2(4, 3), Vector2(7.5, 13)), Color("#0284C7"), true)
+	CatLayerRenderer.draw_neck_accessory(canvas, accessories, neck)
 
 func _draw_tail_art(canvas: Node2D) -> void:
 	if not _tail_fill.visible or _tail_pts.size() < 7:
@@ -1591,6 +1534,9 @@ func _draw_tail_art(canvas: Node2D) -> void:
 		_draw_tapered_segment(canvas, p5, p6, r5, r6, tip_col, true, true)
 
 func _draw_torso_art(canvas: Node2D) -> void:
+	# Sprint 6: Full-body dorsal piloerection fur tufts when frightened across ALL 13 breeds!
+	if visual_pose == "scared_hide" or float(_affect_state.get("piloerection", 0.0)) > 0.5:
+		CatLayerRenderer.draw_piloerection_tufts(canvas, _coat_color("base_color", "#F59E42"), _warm_outline_color(), _time)
 	if str(skin_dict.get("art_overlay", "")) != "cyber_egyptian":
 		return
 	var tp := _torso_pose_for(visual_pose)
@@ -1899,13 +1845,13 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 	var is_sleep := visual_pose in ["sleep", "cuddle_nap"] and sleep_eye_open < 0.18
 	var is_dreamy := visual_pose == "sun_sprawl" or (visual_pose in ["sleep", "cuddle_nap"] and sleep_eye_open >= 0.18)
 	var head_pat_open_eyes := (visual_pose == "head_pat" and str(cat_snapshot.get("pet_reaction_variant", "")) in ["head_tilt", "aloof_glance"])
-	var is_happy := (visual_pose in ["celebrate_catch", "knead", "groom", "face_wash", "social_groom", "eat", "drink_water", "head_pat", "belly_roll", "belly_bask", "chin_scratch"]) and not head_pat_open_eyes
+	var is_happy := (visual_pose in ["celebrate_catch", "knead", "groom", "face_wash", "social_groom", "eat", "drink_water", "head_pat", "belly_roll", "belly_bask", "chin_scratch", "rub_edge"]) and not head_pat_open_eyes
 	var is_yawn_now := (visual_pose == "yawn") or bool(_pose_frame.get("stretch_yawn", false))
-	var is_squint_gt := visual_pose in ["use_litter", "scratch_post", "climb_wall", "climb_tree", "sneeze", "scratch_ear"] or is_yawn_now
+	var is_squint_gt := visual_pose in ["use_litter", "scratch_post", "climb_wall", "climb_tree", "sneeze", "scratch_ear", "shake_body"] or is_yawn_now
 	var is_embarrassed := visual_pose == "miss_embarrassed"
 	var is_dizzy := is_sick
 	var is_starry := (not GameManager.thrown_treats.is_empty() or not GameManager.bouncy_balls.is_empty()) and visual_pose == "run"
-	var is_wide := visual_pose in ["scared_hide", "chase_mouse", "zoomies", "stalk_mouse", "pounce_prep", "falling", "chase_tail", "play_yarn"]
+	var is_wide := visual_pose in ["scared_hide", "chase_mouse", "zoomies", "stalk_mouse", "pounce_prep", "falling", "chase_tail", "play_yarn", "curious_tilt"]
 	var is_calm_slit := visual_pose in ["loaf", "perch_window", "perch_high"] and not is_hovered
 	var slow_blink_closed := _slow_blink_timer > 0.14 and _slow_blink_timer < 0.72
 	var blink_closed := _blink_amt > 0.35 or slow_blink_closed
@@ -2042,135 +1988,11 @@ func _draw_face_and_headgear(canvas: Node2D) -> void:
 		canvas.draw_colored_polygon(PackedVector2Array([Vector2(-12, -22), Vector2(12, -22), Vector2(4, -45)]), Color("#3730A3"))
 		canvas.draw_rect(Rect2(-10, -26, 20, 3.5), Color("#F59E0B"), true)
 
-## Dedicated Foreground Food Bowl / Open Tuna Can / Water Dish rendered right in front of the cat's muzzle
-## so feeding animations ALWAYS show a crystal-clear, visibly eaten dish with crumbs & aroma wisps!
 func _draw_eating_dish_prop(canvas: Node2D) -> void:
-	if not visual_pose in ["eat", "drink_water"]:
-		return
-	# When autonomously eating right beside a placed desktop floor bowl, FurnitureForeground2D renders that bowl's front rim
-	if not str(cat_snapshot.get("active_furniture_id", "")).is_empty():
-		return
-
-	var ink := Color("#3E2B22")
-	var bx := 42.0
-	var by := -1.8
-	var eat_dur := maxf(2.0, float(cat_snapshot.get("eat_duration", 5.2)))
-	var fill_ratio := clampf(1.0 - (_pose_elapsed / eat_dur) * 0.78, 0.18, 1.0)
-	var eat_style := str(cat_snapshot.get("eat_style", "kibble"))
-	var cyc := fmod(_pose_elapsed, 1.32)
-
-	# Ground contact shadow under dish
-	canvas.draw_colored_polygon(_ellipse_points(Vector2(bx, by + 0.6), 21.0, 3.6, 16), Color(0.08, 0.06, 0.09, 0.16))
-
-	if visual_pose == "drink_water":
-		# Porcelain aqua water dish + animated lapping ripples
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(bx, by - 11.0), 14.5, 4.2, 16), Color("#7DD3FC"))
-		var rip := fmod(_time * 1.8, 1.0)
-		canvas.draw_arc(Vector2(bx - 1.5, by - 11.0), 3.0 + rip * 8.5, 0.0, TAU, 16, Color(1, 1, 1, (1.0 - rip) * 0.75), 1.1, true)
-		var bowl := PackedVector2Array([
-			Vector2(bx - 18.0, by), Vector2(bx + 18.0, by),
-			Vector2(bx + 15.0, by - 11.5), Vector2(bx - 15.0, by - 11.5)
-		])
-		canvas.draw_colored_polygon(bowl, Color("#E0F2FE"))
-		canvas.draw_line(Vector2(bx - 12.0, by - 7.5), Vector2(bx - 2.0, by - 7.5), Color(1, 1, 1, 0.72), 2.0, true)
-		canvas.draw_polyline(bowl + PackedVector2Array([bowl[0]]), ink, 1.6, true)
-		return
-
-	if eat_style == "tuna_can":
-		# Gleaming open golden-silver tuna can with rolled lid, savory salmon chunks & rising warm aroma wisps!
-		# Rolled-back metallic pull-tab lid on right side
-		var lid := _ellipse_points(Vector2(bx + 15.5, by - 13.5), 6.2, 3.0, 12)
-		canvas.draw_colored_polygon(lid, Color("#CBD5E1"))
-		canvas.draw_polyline(lid + PackedVector2Array([lid[0]]), ink, 1.3, true)
-		canvas.draw_arc(Vector2(bx + 20.5, by - 15.0), 2.2, 0.0, TAU, 10, Color("#94A3B8"), 1.2, true)
-		# Savory pink-peach tuna mound (visibly shrinks bite by bite!)
-		var mound_h := 2.4 + fill_ratio * 5.2
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(bx, by - 10.5 - mound_h * 0.35), 13.5, mound_h, 14), Color("#FB923C"))
-		for ti in range(-2, 3):
-			var tx := bx + float(ti) * 4.2
-			var ty := by - 11.0 - mound_h * 0.55 + absf(float(ti)) * 0.85
-			canvas.draw_circle(Vector2(tx, ty), 2.1 * (0.65 + 0.35 * fill_ratio), Color("#FDA4AF") if ti % 2 == 0 else Color("#FDBA74"))
-		# Metallic golden can body
-		var can := PackedVector2Array([
-			Vector2(bx - 16.5, by), Vector2(bx + 16.5, by),
-			Vector2(bx + 16.5, by - 11.5), Vector2(bx - 16.5, by - 11.5)
-		])
-		canvas.draw_colored_polygon(can, Color("#F59E0B"))
-		canvas.draw_rect(Rect2(bx - 16.5, by - 8.2, 33.0, 4.8), Color("#FEF3C7"), true)
-		canvas.draw_line(Vector2(bx - 13.0, by - 10.2), Vector2(bx + 13.0, by - 10.2), Color(1, 1, 1, 0.65), 1.6, true)
-		canvas.draw_polyline(can + PackedVector2Array([can[0]]), ink, 1.6, true)
-		# Cute little fish icon on the can label
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(bx - 1.0, by - 5.8), 4.2, 2.0, 10), Color("#0284C7"))
-		canvas.draw_colored_polygon(PackedVector2Array([Vector2(bx + 2.8, by - 5.8), Vector2(bx + 5.8, by - 7.8), Vector2(bx + 5.8, by - 3.8)]), Color("#0284C7"))
-		# Delicate rising warm aroma curls
-		for wi in range(2):
-			var wt := fmod(_time * 0.85 + float(wi) * 0.5, 1.0)
-			var wx := bx - 4.0 + float(wi) * 9.0 + sin(_time * 3.2 + float(wi) * 2.0) * 2.2
-			var wy := by - 17.0 - wt * 14.0
-			var wa := sin(wt * PI) * 0.45
-			canvas.draw_arc(Vector2(wx, wy), 2.6, -PI * 0.4, PI * 0.6, 8, Color(1.0, 0.96, 0.85, wa), 1.1, true)
-	else:
-		# Storybook glazed ceramic kibble bowl (always crisp & unmistakable!)
-		var mound_h := 2.2 + fill_ratio * 5.8
-		canvas.draw_colored_polygon(_ellipse_points(Vector2(bx, by - 12.2 - mound_h * 0.25), 14.2, mound_h, 14), Color("#8B5228"))
-		for ki in range(-2, 3):
-			var kx := bx + float(ki) * 4.5
-			var ky := by - 13.0 - mound_h * 0.48 + absf(float(ki)) * 1.0
-			canvas.draw_circle(Vector2(kx, ky), 2.2 * (0.65 + 0.35 * fill_ratio), Color("#C27838") if ki % 2 == 0 else Color("#A55F2B"))
-		var bowl := PackedVector2Array([
-			Vector2(bx - 19.5, by), Vector2(bx + 19.5, by),
-			Vector2(bx + 15.8, by - 13.2), Vector2(bx - 15.8, by - 13.2)
-		])
-		canvas.draw_colored_polygon(bowl, Color("#7DD3FC"))
-		# Glazed specular stripe + cute paw badge
-		canvas.draw_line(Vector2(bx - 13.0, by - 9.5), Vector2(bx - 3.5, by - 9.5), Color(1, 1, 1, 0.65), 2.0, true)
-		canvas.draw_polyline(bowl + PackedVector2Array([bowl[0]]), ink, 1.7, true)
-		canvas.draw_circle(Vector2(bx, by - 5.5), 2.4, Color("#0284C7"))
-		for dx_p: float in [-2.6, 0.0, 2.6]:
-			canvas.draw_circle(Vector2(bx + dx_p, by - 8.6 + absf(dx_p) * 0.25), 1.0, Color("#0284C7"))
-
-	# Tiny animated crunch crumbs popping during the Dip & Bite phase!
-	if cyc < 0.46:
-		var ct := cyc / 0.46
-		for ci in range(2):
-			var dir_x := -1.0 if ci == 0 else 1.0
-			var cx_c := bx + dir_x * (4.0 + ct * 9.0)
-			var cy_c := by - 16.0 - sin(ct * PI) * (7.0 + float(ci) * 3.0)
-			var ca := (1.0 - ct) * 0.85
-			canvas.draw_circle(Vector2(cx_c, cy_c), 1.4, Color(0.85, 0.58, 0.30, ca) if eat_style != "tuna_can" else Color(0.99, 0.72, 0.52, ca))
+	CatLayerRenderer.draw_eating_dish_prop(canvas, visual_pose, cat_snapshot, _pose_elapsed, _time)
 
 func _draw_typing_desk(canvas: Node2D) -> void:
-	var desk_cfg: Dictionary = skin_dict.get("desk_theme", {})
-	var wood := Color(str(desk_cfg.get("desk_wood_color", "#D9B38C")))
-	var kb_col := Color(str(desk_cfg.get("keyboard_case_color", "#EEF2F6")))
-	var accent := Color(str(desk_cfg.get("keycap_accent_color", "#FB923C")))
-	var base := _coat_color("base_color", "#F59E42")
-	var belly := _paw_fill_color()
-	var out := _warm_outline_color()
-
-	var desk := PackedVector2Array([Vector2(-66, -4), Vector2(66, -4), Vector2(56, -42), Vector2(-56, -42)])
-	canvas.draw_colored_polygon(desk, wood)
-	canvas.draw_polyline(desk + PackedVector2Array([desk[0]]), out, 2.2, true)
-
-	canvas.draw_rect(Rect2(-45, -34, 62, 22), kb_col, true)
-	canvas.draw_rect(Rect2(-45, -34, 62, 22), out, false, 1.6)
-	for r in range(2):
-		for c in range(6):
-			var kx := -41.0 + c * 9.0
-			var ky := -30.5 + r * 8.0
-			var kc := accent if (r == 0 and c == 0) else Color("#94A3B8")
-			if (_paw_l_press > 0.4 and c < 3) or (_paw_r_press > 0.4 and c >= 3):
-				kc = accent.lightened(0.28)
-			canvas.draw_rect(Rect2(kx, ky, 6.6, 4.6), kc, true)
-
-	var mp := _ellipse_points(Vector2(36, -22), 9.2, 6.5, 14)
-	canvas.draw_colored_polygon(mp, Color.WHITE)
-	canvas.draw_polyline(mp + PackedVector2Array([mp[0]]), out, 1.5, true)
-
-	var ly := -22.0 if _paw_l_press > 0.35 else -34.0
-	var ry := -22.0 if _paw_r_press > 0.35 else -34.0
-	_draw_feline_leg(canvas, Vector2(-21, -42), Vector2(-25, (ly - 42.0) * 0.5), Vector2(-25, ly), 6.2, 4.6, base, belly, out, _paw_l_press <= 0.35, false)
-	_draw_feline_leg(canvas, Vector2(15, -42), Vector2(9, (ry - 42.0) * 0.5), Vector2(5, ry), 6.2, 4.6, base, belly, out, _paw_r_press <= 0.35, false)
+	CatLayerRenderer.draw_typing_desk(canvas, skin_dict, _coat_color("base_color", "#F59E42"), _paw_fill_color(), _warm_outline_color(), _coat_color("paw_pad_color", "#F8BBD0"), str(skin_dict.get("art_overlay", "")) == "cyber_egyptian", _paw_l_press, _paw_r_press)
 
 func _draw_screen_overlay(canvas: Node2D) -> void:
 	var font := ThemeDB.fallback_font
@@ -2337,50 +2159,13 @@ func get_hit_rect() -> Rect2:
 	return Rect2(position + Vector2(-w * 0.5, -h), Vector2(w, h))
 
 static func _ellipse_points(center: Vector2, rx: float, ry: float, segs: int) -> PackedVector2Array:
-	var pts := PackedVector2Array()
-	for i in range(segs):
-		var a := TAU * float(i) / float(segs)
-		pts.append(center + Vector2(cos(a) * rx, sin(a) * ry))
-	return pts
+	return CatLayerRenderer.ellipse_points(center, rx, ry, segs)
 
 static func _catmull_rom_closed(ctrl: Array[Vector2], subdiv: int) -> PackedVector2Array:
-	var out := PackedVector2Array()
-	var n := ctrl.size()
-	if n < 3:
-		return out
-	for i in range(n):
-		var p0 := ctrl[(i - 1 + n) % n]
-		var p1 := ctrl[i]
-		var p2 := ctrl[(i + 1) % n]
-		var p3 := ctrl[(i + 2) % n]
-		for s in range(subdiv):
-			var t := float(s) / float(subdiv)
-			out.append(_catmull_eval(p0, p1, p2, p3, t))
-	return out
-
-static func _catmull_eval(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) -> Vector2:
-	var t2 := t * t
-	var t3 := t2 * t
-	return 0.5 * (
-		(2.0 * p1)
-		+ (-p0 + p2) * t
-		+ (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
-		+ (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
-	)
+	return CatLayerRenderer.catmull_rom_closed(ctrl, subdiv)
 
 static func _compute_bounds_uv(pts: PackedVector2Array) -> PackedVector2Array:
-	var min_v := Vector2(INF, INF)
-	var max_v := Vector2(-INF, -INF)
-	for p in pts:
-		min_v.x = minf(min_v.x, p.x)
-		min_v.y = minf(min_v.y, p.y)
-		max_v.x = maxf(max_v.x, p.x)
-		max_v.y = maxf(max_v.y, p.y)
-	var sz := Vector2(maxf(0.001, max_v.x - min_v.x), maxf(0.001, max_v.y - min_v.y))
-	var uvs := PackedVector2Array()
-	for p in pts:
-		uvs.append(Vector2((p.x - min_v.x) / sz.x, (p.y - min_v.y) / sz.y))
-	return uvs
+	return CatLayerRenderer.compute_bounds_uv(pts)
 
 class _DrawProxy extends Node2D:
 	var _cb: Callable

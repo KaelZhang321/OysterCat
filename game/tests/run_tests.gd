@@ -1103,6 +1103,119 @@ func _test_scene_and_shader_load() -> void:
 		inst._process(0.05)
 		_assert(not str(rig._affect_state.get("emotion_label", "")).is_empty() and rig._head_pivot.rotation > 0.05, "Sprint 4 CatRig2D renders head_pat micro-variants and unified EMO telemetry cleanly")
 
+		# Verify Sprint 5 & Sprint 6: Environment Anchors, Claw-Hold Climb IK, Slope Normal, 13-Skin Full Matrix, Breed Personality, 120Hz Smoothness & 5-Cat Performance
+		# 1) Dock paw contact anchor alignment error <= 1.0px across lifecycle scales
+		var dock_err_max := 0.0
+		for sc_dock: float in [0.85, 1.0, CatConfig.BASE_VISUAL_SCALE, 1.25]:
+			var fy_dock := EnvironmentController.compute_paw_floor_y(820.0, sc_dock)
+			var paw_pad_bottom := fy_dock + (-2.0 + 1.73) * sc_dock
+			dock_err_max = maxf(dock_err_max, absf(paw_pad_bottom - 820.0))
+		_assert(dock_err_max <= 1.0, "Sprint 5 Dock paw-pad contact anchor stays within <= 1.0px across growth scales", "err=%.2fpx" % dock_err_max)
+
+		# 2) SunlightZone occlusion & reachability verification (open vs blocked by solid furniture)
+		var env_s5 := EnvironmentController.new()
+		env_s5.update_environment(Vector2(1440, 820), 819.4, [], [], 0.0, 0.0, 720.0, "afternoon")
+		var open_sun_ok := env_s5.is_sunlight_reachable() and absf(env_s5.get_reachable_sunlight_x(0.0) - 720.0) < 1.0
+		env_s5.update_environment(Vector2(1440, 820), 819.4, [{"id": "f_blk", "def_id": "fish_tank", "x": 725.0}], [], 0.0, 0.0, 720.0, "afternoon")
+		var blk_sun_ok := (not env_s5.is_sunlight_reachable()) and bool(env_s5.get_sunlight_zone()["occluded"]) and env_s5.get_reachable_sunlight_x(0.0) < 0.0
+		_assert(open_sun_ok and blk_sun_ok, "Sprint 5 SunlightZone detects furniture occlusion and blocks unreachable sunspots")
+
+		# 3) 4-Paw Claw-Hold Climbing Fixed-Bone-Length IK (< 0.05px error) + Window Ledge Edge Awareness
+		var climb_holds := EnvironmentController.compute_climb_claw_holds(1.2, true)
+		var c_fore := CatIKController.solve_climb_claw_chain(Vector2(4.0, -47.0), climb_holds[3], Vector3(13.9, 14.3, 4.6), true, 0.96)
+		var c_hind := CatIKController.solve_climb_claw_chain(Vector2(-3.0, -17.0), climb_holds[2], Vector3(10.2, 13.2, 12.2), false, 0.96)
+		var climb_err := maxf(CatIKController.measure_chain_length_error(c_fore, Vector3(13.9, 14.3, 4.6)), CatIKController.measure_chain_length_error(c_hind, Vector3(10.2, 13.2, 12.2)))
+		env_s5.update_environment(Vector2(1440, 820), 819.4, [], [{"min_x": 300.0, "max_x": 800.0, "y_from_floor": 260.0}], 0.0, 0.0, -1.0, "night")
+		var edge_near := env_s5.evaluate_edge_proximity(785.0, 260.0, "window_0", true)
+		var edge_mid := env_s5.evaluate_edge_proximity(550.0, 260.0, "window_0", true)
+		_assert(climb_err < 0.05 and bool(edge_near["near_edge"]) and not bool(edge_mid["near_edge"]), "Sprint 5 climbing 4-paw claw-hold IK conserves bone length (<0.05px) & detects window ledges", "climb_err=%.4fpx" % climb_err)
+
+		# 4) Digitigrade Paw Slope-Normal Alignment (+/-30 deg terrain normals)
+		var slope_flat := CatIKController.compute_paw_slope_angle(Vector2.UP, 1.0)
+		var slope_up := CatIKController.compute_paw_slope_angle(Vector2.UP.rotated(deg_to_rad(-30.0)), 1.0)
+		var slope_dn := CatIKController.compute_paw_slope_angle(Vector2.UP.rotated(deg_to_rad(30.0)), 1.0)
+		_assert(absf(slope_flat) < 0.001 and absf(slope_up + deg_to_rad(30.0)) < 0.01 and absf(slope_dn - deg_to_rad(30.0)) < 0.01, "Sprint 5 digitigrade paw angle aligns accurately to flat & +/-30 deg sloped surface normals")
+
+		# 5) CatDebugController Sprint 5 action triggers (Turn/Jump/Climb/LieDown) & IK Reach slider
+		var dbg_s5: CatDebugController = inst._debug_ctrl
+		var before_face := bool(GameManager.get_selected_cat()["facing_right"])
+		dbg_s5._trigger_debug_action("turn")
+		var turned_ok := bool(GameManager.get_selected_cat()["facing_right"]) != before_face
+		dbg_s5._trigger_debug_action("jump")
+		var jumped_ok := str(GameManager.get_selected_cat()["state"]) == "falling" and float(GameManager.get_selected_cat()["vy"]) > 200.0
+		dbg_s5.ik_reach_ratio = 0.92
+		dbg_s5.sync_to_rigs(inst._cat_rigs)
+		_assert(turned_ok and jumped_ok and absf(rig.appearance_config.max_reach_ratio - 0.92) < 0.001, "Sprint 5 F1 Debug Controller triggers Turn/Jump actions and live-syncs IK reach limit")
+		dbg_s5.ik_reach_ratio = 0.96
+		dbg_s5.sync_to_rigs(inst._cat_rigs)
+
+		# 6) Sprint 6 CatPersonalityConfig: all 13 breeds have distinct tailored tendencies + player override API
+		var all_13_pers_ok := true
+		for sk_b in SkinSpec.built_in_skins():
+			var sid_b := str(sk_b["meta"]["id"])
+			var p_cfg := CatPersonalityConfig.for_skin(sid_b)
+			if p_cfg.archetype_label.is_empty():
+				all_13_pers_ok = false
+		var p_bengal := CatPersonalityConfig.for_skin("bengal_spot")
+		var p_ragdoll := CatPersonalityConfig.for_skin("ragdoll_cloud")
+		var p_fold := CatPersonalityConfig.for_skin("scottish_fold")
+		_assert(all_13_pers_ok and p_bengal.activity > p_fold.activity + 40.0 and p_ragdoll.sociability > 25.0 and GameManager.set_cat_personality(cid, {"curiosity": 33.0}), "Sprint 6 CatPersonalityConfig provides distinct breed tendencies for all 13 skins with override API")
+
+		# 7) Sprint 6 Extended Life Micro-Behaviors (shake_body, curious_tilt, rub_edge, scared_hide piloerection)
+		var micro_ok := true
+		for mp in ["shake_body", "curious_tilt", "rub_edge", "scared_hide", "climb_wall"]:
+			slp_cat["state"] = mp
+			slp_cat["y"] = 0.0
+			slp_cat["vx"] = 0.0
+			inst._process(0.05)
+			if rig._torso_poly.polygon.size() < 12 or rig._head_poly.polygon.size() < 12:
+				micro_ok = false
+		_assert(micro_ok, "Sprint 6 micro-behaviors (shake_body, curious_tilt, rub_edge, piloerection, claw climb) render cleanly")
+
+		# 8) Sprint 6 Full 13-Skin x 5-Pose Compatibility Regression Matrix
+		var matrix_ok := true
+		var matrix_rig := CatRig2D.new()
+		inst.add_child(matrix_rig)
+		var orig_skin_id := str(slp_cat["skin_id"])
+		for sk_m in SkinSpec.built_in_skins():
+			matrix_rig.apply_skin(sk_m)
+			var m_cat := slp_cat.duplicate(true)
+			m_cat["skin_id"] = str(sk_m["meta"]["id"])
+			for mpose in ["sit", "walk", "zoomies", "belly_bask", "eat"]:
+				m_cat["state"] = mpose
+				m_cat["vx"] = 60.0 if mpose == "walk" else (180.0 if mpose == "zoomies" else 0.0)
+				matrix_rig.sync_from_model(m_cat, 819.4, 0.04, Vector2(400, 700), 0.0, false)
+				if matrix_rig._torso_poly.polygon.size() < 12 or matrix_rig._head_poly.polygon.size() < 12:
+					matrix_ok = false
+		matrix_rig.queue_free()
+		slp_cat["skin_id"] = orig_skin_id
+		_assert(matrix_ok, "Sprint 6 Full 13-Skin x 5-Pose matrix passes with zero broken polygons or bone errors")
+
+		# 9) Sprint 6 120Hz High-Refresh Subframe Interpolation Smoothness (zero jitter spikes)
+		var smooth_cat := {"x": 300.0, "y": 0.0, "prev_x": 298.0, "prev_y": 0.0}
+		var prev_interp := CatRig2D.compute_interpolated_pos(smooth_cat, 819.4, 0.0)
+		var max_step_diff := 0.0
+		var expected_sub := 0.5 # 2.0px / 4 subframes
+		for sub_i in range(1, 5):
+			var cur_i := CatRig2D.compute_interpolated_pos(smooth_cat, 819.4, float(sub_i) * 0.25)
+			max_step_diff = maxf(max_step_diff, absf((cur_i.x - prev_interp.x) - expected_sub))
+			prev_interp = cur_i
+		_assert(max_step_diff < 0.001, "Sprint 6 120Hz physics-to-render interpolation produces uniform zero-jitter subframe motion")
+
+		# 10) Sprint 6 Multi-Cat Sustained Performance Baseline (5 simultaneous cats x 300 ticks < 2.0ms/tick)
+		var perf_save_backup: Array = GameManager.save_data["cats"].duplicate(true)
+		while GameManager.save_data["cats"].size() < 5:
+			var extra_c: Dictionary = GameManager.save_data["cats"][0].duplicate(true)
+			extra_c["id"] = "perf_cat_%d" % GameManager.save_data["cats"].size()
+			extra_c["x"] = 180.0 + float(GameManager.save_data["cats"].size()) * 180.0
+			GameManager.save_data["cats"].append(extra_c)
+		var t_perf_0 := Time.get_ticks_usec()
+		for _pt in range(300):
+			GameManager.step(CatPhysicsSolver.FIXED_DT, Vector2(600, 700), 14)
+		var ms_per_tick := float(Time.get_ticks_usec() - t_perf_0) / 300000.0
+		GameManager.save_data["cats"] = perf_save_backup
+		_assert(ms_per_tick < 2.0, "Sprint 6 sustained 5-cat simulation stays well within real-time frame budget (<2.0ms/tick)", "%.3fms/tick" % ms_per_tick)
+
 		inst._dashboard.open_centered(Vector2(1440, 820))
 		inst._dashboard._process(0.016)
 		inst._dashboard.close_panel()

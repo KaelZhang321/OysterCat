@@ -24,6 +24,7 @@ var is_paused: bool = false
 var stride_mult: float = 1.0
 var lift_mult: float = 1.0
 var cycle_mult: float = 1.0
+var ik_reach_ratio: float = 0.96
 
 var floor_y: float = 800.0
 var world_size: Vector2 = Vector2(1440, 820)
@@ -127,8 +128,9 @@ func _build_panel() -> void:
 	v.add_child(act_grid)
 	for act in [
 		["Idle", "idle"], ["Walk", "walk"], ["Trot", "run"], ["Gallop", "zoomies"],
-		["Sit", "sit"], ["Sprawl", "sun_sprawl"], ["Belly", "belly_roll"], ["Stretch", "stretch"],
-		["Wash", "face_wash"], ["Sleep", "sleep"], ["Tail", "chase_tail"], ["Eat", "eat"]
+		["Turn", "turn"], ["Jump", "jump"], ["Climb", "climb_wall"], ["LieDown", "sun_sprawl"],
+		["Sit", "sit"], ["Belly", "belly_roll"], ["Stretch", "stretch"], ["Wash", "face_wash"],
+		["Sleep", "sleep"], ["Tail", "chase_tail"], ["Eat", "eat"], ["Shake", "shake_body"]
 	]:
 		var ab := Button.new()
 		ab.text = str(act[0])
@@ -137,10 +139,11 @@ func _build_panel() -> void:
 		ab.pressed.connect(func(): _trigger_debug_action(state_id))
 		act_grid.add_child(ab)
 
-	# Live Gait Parameter Sliders
+	# Live Gait & IK Parameter Sliders
 	_add_slider(v, "步幅倍率 (Stride)", 0.5, 1.6, 0.05, 1.0, func(val: float): stride_mult = val)
 	_add_slider(v, "步态周期 (Cycle)", 0.6, 1.8, 0.05, 1.0, func(val: float): cycle_mult = val)
 	_add_slider(v, "抬爪高度 (Lift)", 0.4, 2.0, 0.05, 1.0, func(val: float): lift_mult = val)
+	_add_slider(v, "IK 伸展上限", 0.86, 0.99, 0.01, 0.96, func(val: float): ik_reach_ratio = val)
 
 func _add_slider(parent: VBoxContainer, title: String, mn: float, mx: float, stp: float, init_v: float, cb: Callable) -> void:
 	var row := HBoxContainer.new()
@@ -167,6 +170,34 @@ func _trigger_debug_action(state_id: String) -> void:
 		return
 	var sel := GameManager.get_selected_cat()
 	if sel.is_empty():
+		return
+	if state_id == "turn":
+		sel["facing_right"] = not bool(sel.get("facing_right", true))
+		sel["state"] = "sit"
+		sel["state_timer"] = 4.0
+		sel["vx"] = 0.0
+		sel["target_x"] = float(sel["x"])
+		return
+	if state_id == "jump":
+		sel["state"] = "falling"
+		sel["vy"] = 360.0
+		sel["vx"] = 120.0 if bool(sel.get("facing_right", true)) else -120.0
+		sel["is_grounded"] = false
+		sel["drop_through_platforms"] = false
+		return
+	if state_id == "climb_wall":
+		var wins := GameManager.environment_ctrl.get_climbable_windows()
+		if not wins.is_empty():
+			var w: Dictionary = wins[0]
+			var use_l := bool(w.get("can_climb_left", true))
+			sel["state"] = "approach_window_climb"
+			sel["target_x"] = float(w["min_x"]) if use_l else float(w["max_x"])
+			sel["climb_target_y"] = float(w["y"])
+			sel["climb_side_left"] = use_l
+			sel["state_timer"] = 14.0
+		else:
+			sel["state"] = "scratch_post"
+			sel["state_timer"] = 5.0
 		return
 	sel["state"] = state_id
 	sel["state_timer"] = 8.0
@@ -273,6 +304,8 @@ func sync_to_rigs(rigs: Dictionary) -> void:
 		rig._gait_ctrl.debug_stride_mult = stride_mult
 		rig._gait_ctrl.debug_lift_mult = lift_mult
 		rig._gait_ctrl.debug_cycle_mult = cycle_mult
+		if rig.appearance_config != null:
+			rig.appearance_config.max_reach_ratio = ik_reach_ratio
 
 	if _status_lbl != null and panel_visible and first_rig != null:
 		var b_err := first_rig._skeleton_rig.last_max_bone_len_err if first_rig._skeleton_rig != null else 0.0
@@ -328,10 +361,14 @@ func _draw_environment_debug(canvas: Node2D) -> void:
 					canvas.draw_line(Vector2(x2, sy), Vector2(x2, floor_y), Color("#C084FC", 0.65), 2.0, true)
 			canvas.draw_string(font, Vector2(x1 + 6, sy - 5), "%s [%d..%d]" % [kind.to_upper(), int(x1), int(x2)], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, col)
 
-		# 3. Sunspot Zone
-		if GameManager.sunspot_x > 0.0:
-			canvas.draw_arc(Vector2(GameManager.sunspot_x, floor_y - 4.0), 58.0, PI, TAU, 20, Color("#FDE047", 0.65), 1.6, true)
-			canvas.draw_string(font, Vector2(GameManager.sunspot_x - 36, floor_y - 66), "SUNLIGHT_ZONE", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#FDE047"))
+		# 3. Sunspot Zone (with reachability/occlusion status from EnvironmentController!)
+		var sz := GameManager.environment_ctrl.get_sunlight_zone()
+		if bool(sz.get("valid", false)):
+			var sx := float(sz["x"])
+			var s_ok := bool(sz.get("reachable", false))
+			var scol := Color("#FDE047", 0.72) if s_ok else Color("#F87171", 0.65)
+			canvas.draw_arc(Vector2(sx, floor_y - 4.0), 58.0, PI, TAU, 20, scol, 1.6, true)
+			canvas.draw_string(font, Vector2(sx - 56, floor_y - 66), "SUNLIGHT (%s)" % ("REACHABLE" if s_ok else "OCCLUDED"), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, scol)
 
 class _EnvOverlay extends Node2D:
 	var _cb: Callable

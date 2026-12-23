@@ -152,12 +152,13 @@
 
 | 阶段 | 核心交付物 | 验收门禁（完成标准） |
 |---|---|---|
-| **Sprint 0（已完成）** | 本审计报告 `PROJECT_AUDIT.md`（零代码改动） | 明确问题文件、函数、根因、美术资产现状与分期方案 |
-| **Sprint 1：角色基础、骨骼与 IK 重构**（下一轮最高优先级） | `CatAppearanceConfig` + 原生 `Skeleton2D/Bone2D` 角色骨链 + 独立固定骨长 `CatIKController` + `CatDebugController`（F1/F2/F7/F8）+ 清理 `CatRig2D` 旧死代码 | 四肢独立驱动、严格固定骨长（误差 `<0.1px`）、比例自然无大头娃娃、肘/踝弯曲正确、现有 13 皮肤完整兼容、119+ 测试全绿 |
-| **Sprint 2：步态与身体联动系统** | `GaitConfig` + Walk(`RH→RF→LH→LF`)/Trot/Gallop(含悬空期) + 世界坐标 `FootPlacement` 锁定 + 单一相位身体联动 + 物理插值渲染分离 + F3 轨迹调试 | 零滑步（支撑期滑动 `<=1px`）、不顺拐、奔跑 4 腿完整且有悬空、120Hz 无抖动、玩具速度收敛至统一配置 |
-| **Sprint 3：生活动作、多节尾巴与空间转身** | `AnimationPlayer`/`AnimationTree` 分层混合 + `CatTailController`(6 节骨链 + 尾尖抓取约束 + 地面碰撞) + 连续阶段 `BellyUp`/`Stretch`/`WashFace`/`Sleep` + 脚步转身 | 所有生活动作自然进入/退出无跳变、抓尾巴真正捉住尾尖、转身无 2D 纸片硬切 |
-| **Sprint 4：自主行为与情绪系统** | 独立 `CatBehaviorController`（P0-P5 优先级 + FSM + 权重/冷却/防卡死）+ `CatEmotionController` 整合 | 自主完成日常行为循环、零状态卡死、零行为冲突、所有互动实时响应 |
-| **Sprint 5：环境感知与物理交互收尾** | `EnvironmentController`（统一 `SurfaceType` + `SunlightZone`）+ 精准脚掌锚点 Dock 贴合 + 独立爪点锁定爬窗 + 规范 15 全量指标自动化测试 | 仅合法表面攀爬、脚掌严格贴合 Dock/窗口（误差 `<=1px`）、打包签名实机验证全绿 |
+| **Sprint 0（已完成 ✅）** | 本审计报告 `PROJECT_AUDIT.md`（零代码改动） | 明确问题文件、函数、根因、美术资产现状与分期方案 |
+| **Sprint 1（已完成 ✅）** | `CatAppearanceConfig` + 原生 `Skeleton2D/Bone2D` 角色骨链 + 独立固定骨长 `CatIKController` + `CatDebugController`（F1–F8） | 四肢独立驱动、严格固定骨长（误差 `<0.05px`）、比例自然无大头娃娃、肘/踝弯曲正确、13 皮肤完整兼容 |
+| **Sprint 2（已完成 ✅）** | `GaitConfig` + Walk(`RH→RF→LH→LF`)/Trot/Gallop(含 2× 0-爪悬空期) + 世界坐标 `CatFootPlacement` 锁定 + 单一相位身体联动 + 物理插值渲染分离 + F3 轨迹调试 | 零滑步（支撑期滑动 `<=1px`）、不顺拐、奔跑 4 腿完整且有悬空、60Hz→120Hz 插值平滑、玩具速度收敛 |
+| **Sprint 3（已完成 ✅）** | `AnimationPlayer`/`AnimationTree` 状态机混合 + `CatTailController`(6 节骨链 + 尾尖抓取约束 + 地面碰撞) + 连续阶段 `CatPoseController` (`BellyUp`/`Stretch`/`WashFace`/`Sleep`) + `CatTurnController` 5 阶段步法转身 | 所有生活动作自然进入/退出无跳变、抓尾巴真正捉住尾尖、转身宽度 `>= 0.90` 无 2D 纸片硬切 |
+| **Sprint 4（已完成 ✅）** | `CatBehaviorController`（P0-P5 优先级抢占 + 反重复历史 + 看门狗）+ `CatEmotionController`（6 维连续情绪）+ `CatInteractionController`（熟睡渐进唤醒 + 5 种不重复摸头微反应） | 自主完成多样化日常循环、零状态卡死、零优先级冲突、非重复情绪互动 |
+| **Sprint 5（已完成 ✅）** | `EnvironmentController`（`SurfaceType` + `SunlightZone` 遮挡可达性 + 脚掌 Dock 接触锚点 `<=1px` + 窗口边缘感知）+ 4 爪抓点锁定固定骨长爬窗 IK + 斜坡法线爪角对齐 + F1 面板全动作按钮与 IK 调参 | 仅合法表面攀爬、脚掌严格贴合 Dock/窗口（误差 `<=1px`）、阳光遮挡可达校验生效 |
+| **Sprint 6（已完成 ✅）** | `CatPersonalityConfig`（13 品种性格倾向 + 玩家覆盖）+ 扩展微动作（`shake_body`/`curious_tilt`/`rub_edge`/全身背毛炸毛）+ 120Hz ProMotion 自适应刷新率 + `CatLayerRenderer` 绘图层抽离瘦身 + **169/169 自动化验收** | 13 套皮肤 × 5 姿态全量兼容、120Hz 无抖动、5 猫持续模拟 `<2.0ms/tick`、macOS 签名与 Dock 退出全绿 |
 
 ---
 

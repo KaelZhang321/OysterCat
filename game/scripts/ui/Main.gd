@@ -315,10 +315,10 @@ func _connect_signals() -> void:
 	GameManager.snapshot_requested.connect(_capture_snapshot)
 
 func _get_floor_y() -> float:
-	return float(WindowController.usable_rect.size.y) - DOCK_FLOOR_MARGIN
+	return EnvironmentController.compute_paw_floor_y(float(WindowController.usable_rect.size.y), CatConfig.BASE_VISUAL_SCALE)
 
 func _sync_layout_to_usable_rect(area: Rect2) -> void:
-	var floor_y := area.size.y - DOCK_FLOOR_MARGIN
+	var floor_y := EnvironmentController.compute_paw_floor_y(area.size.y, CatConfig.BASE_VISUAL_SCALE)
 	_ambient_lighting.world_size = area.size
 	_ambient_lighting.floor_y = floor_y
 	_physics_world.sync_bounds(area.size, floor_y)
@@ -339,7 +339,7 @@ func _process(delta: float) -> void:
 		return
 
 	var area := Vector2(WindowController.usable_rect.size)
-	var floor_y := area.y - DOCK_FLOOR_MARGIN
+	var floor_y := EnvironmentController.compute_paw_floor_y(area.y, CatConfig.BASE_VISUAL_SCALE)
 	var cursor := WindowController.get_local_mouse_position()
 
 	# Sync moving robot vacuum offset, diurnal sunspot & direct play tools
