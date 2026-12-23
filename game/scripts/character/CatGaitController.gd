@@ -39,12 +39,12 @@ static func hip_pos_for(idx: int, body_profile: Dictionary) -> Vector2:
 	var llen: float = float(body_profile.get("leg_len", 1.0))
 	var wb: float = float(CatConfig.APPEARANCE["base_half_wheelbase"]) * tlen
 	var lift := (llen - 1.0) * 14.0
-	var far_off: Vector2 = CatConfig.APPEARANCE["far_depth_offset"]
+	# Anatomically nested shoulder (scapula under front chest) & pelvis sockets with clean 5.7px 3/4 separation
 	match idx:
-		0: return Vector2(-wb + far_off.x, -31.0 + far_off.y - lift) # Far Hind (LH)
-		1: return Vector2(wb + far_off.x, -31.0 + far_off.y - lift)  # Far Front (LF)
-		2: return Vector2(-wb, -31.0 - lift)                         # Near Hind (RH)
-		_: return Vector2(wb, -31.0 - lift)                          # Near Front (RF)
+		0: return Vector2(-wb - 5.2 * tlen, -34.0 - lift) # Far Hind (LH)
+		1: return Vector2(wb - 3.2 * tlen, -35.0 - lift)  # Far Front (LF — under front chest, never belly!)
+		2: return Vector2(-wb + 0.5 * tlen, -32.2 - lift) # Near Hind (RH)
+		_: return Vector2(wb + 2.5 * tlen, -33.2 - lift)  # Near Front (RF — sleek feline shoulder!)
 
 static func ground_y_for(idx: int) -> float:
 	return float(CatConfig.APPEARANCE["far_ground_y"]) if idx < 2 else float(CatConfig.APPEARANCE["near_ground_y"])
@@ -187,8 +187,8 @@ func compute_body_motion(body_profile: Dictionary, phys_vx: float) -> Dictionary
 		vert = -absf(sin(ang)) * float(CatConfig.MOVEMENT["body_bounce"]) * walk_blend
 	return {
 		"vertical_offset": vert,
-		"pitch": (cos(ang) * 0.088 if is_gal else sin(ang) * 0.024) * walk_blend,
-		"spine_stretch": (sin(ang) * 0.105 if is_gal else cos(ang) * 0.015) * walk_blend,
+		"pitch": (cos(ang) * 0.068 if is_gal else sin(ang) * 0.016) * walk_blend,
+		"spine_stretch": (sin(ang) * 0.082 if is_gal else cos(ang) * 0.012) * walk_blend,
 		"flight_factor": flight_f,
 		"head_stabilization": float(CatConfig.MOVEMENT["head_stability"]) * intensity,
 		"tail_follow": float(CatConfig.ANIMATION["tail_inertia"])
@@ -207,7 +207,7 @@ static func solve_hind_3seg_bio(
 	is_far: bool,
 	appearance: CatAppearanceConfig = null
 ) -> Array[Vector2]:
-	var lens := appearance.get_hind_lengths() if appearance != null else Vector3(10.2, 13.2, 12.2)
+	var lens := appearance.get_hind_lengths() if appearance != null else Vector3(10.4, 13.4, 12.2)
 	var reach := appearance.max_reach_ratio if appearance != null else 0.96
 	return CatIKController.solve_hind_3seg_fixed(hip, foot, lens, stance_s, swing_u, is_far, reach)
 
@@ -223,7 +223,7 @@ static func solve_front_3seg_bio(
 	_is_far: bool,
 	appearance: CatAppearanceConfig = null
 ) -> Array[Vector2]:
-	var lens := appearance.get_fore_lengths() if appearance != null else Vector3(13.9, 14.3, 4.6)
+	var lens := appearance.get_fore_lengths() if appearance != null else Vector3(14.2, 14.5, 4.4)
 	var reach := appearance.max_reach_ratio if appearance != null else 0.96
 	return CatIKController.solve_front_3seg_fixed(shoulder, foot, lens, stance_s, swing_u, reach)
 

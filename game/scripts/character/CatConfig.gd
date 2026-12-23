@@ -13,8 +13,8 @@ const APPEARANCE := {
 	"body_height": 1.0,
 	"leg_length": 1.0,
 	"tail_length": 1.0,
-	"far_depth_offset": Vector2(-8.5, -3.5),
-	"far_ground_y": -6.5,
+	"far_depth_offset": Vector2(-5.8, -2.2),
+	"far_ground_y": -6.0,
 	"near_ground_y": -1.5,
 	"base_half_wheelbase": 20.5
 }
@@ -33,11 +33,11 @@ const MOVEMENT := {
 	"walk_duty": 0.70,
 	"trot_duty": 0.56,
 	"gallop_duty": 0.26, # Authentic feline sprint duty -> produces two 0-paw flight suspension phases!
-	"walk_lift": 6.4,
-	"trot_lift": 8.6,
-	"gallop_lift": 12.2,
-	"body_bounce": 0.95,
-	"head_stability": 0.88
+	"walk_lift": 4.8,
+	"trot_lift": 6.8,
+	"gallop_lift": 10.2,
+	"body_bounce": 0.72,
+	"head_stability": 0.93
 }
 
 const TRANSITIONS := {

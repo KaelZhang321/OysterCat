@@ -13,6 +13,7 @@ uniform int pattern_type = 0; // 0:solid 1:tabby 2:calico 3:tuxedo 4:siamese 5:s
 uniform float pattern_scale = 1.0;
 uniform float pattern_seed = 1.0;
 uniform int part_kind = 0; // 0:torso 1:head 2:tail 3:ear 4:paw
+uniform int pose_kind = 0; // 0:horizontal side-profile 1:upright sit/typing 2:supine belly_up
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21) + pattern_seed * 0.137);
@@ -39,9 +40,19 @@ void fragment() {
 	vec2 uv = UV;
 	vec3 col = base_color.rgb;
 
-	// Soft sculpted belly/chest tonal blend on torso
+	// Pose-aware sculpted belly/chest tonal blend on torso (horizontal vs upright chest bib vs supine belly-up!)
 	if (part_kind == 0) {
-		float belly_mask = smoothstep(0.46, 0.88, uv.y) * (1.0 - smoothstep(0.14, 0.54, abs(uv.x - 0.54)));
+		float belly_mask = 0.0;
+		if (pose_kind == 1) {
+			// Upright sit: soft creamy chest bib flowing smoothly from neck down center torso
+			belly_mask = (1.0 - smoothstep(0.14, 0.42, abs(uv.x - 0.50))) * smoothstep(0.04, 0.24, uv.y) * (1.0 - smoothstep(0.82, 0.98, uv.y));
+		} else if (pose_kind == 2) {
+			// Supine belly_up: plush belly faces UPWARD toward the sky!
+			belly_mask = (1.0 - smoothstep(0.32, 0.78, uv.y)) * (1.0 - smoothstep(0.16, 0.50, abs(uv.x - 0.50)));
+		} else {
+			// Horizontal side profile: soft underside & front chest ruff
+			belly_mask = smoothstep(0.46, 0.88, uv.y) * (1.0 - smoothstep(0.14, 0.54, abs(uv.x - 0.54)));
+		}
 		col = mix(col, belly_color.rgb, belly_mask * 0.78);
 	}
 
@@ -52,13 +63,26 @@ void fragment() {
 	}
 
 	if (pattern_type == 1) {
-		// Tabby curved mackerel stripes
+		// Tabby curved mackerel stripes aligned organically to torso posture!
 		if (part_kind == 0) {
-			float curve = sin(uv.y * 4.2) * 0.7;
-			float wave = sin((uv.x * 10.5 * pattern_scale) + curve + pattern_seed);
-			float top_mask = 1.0 - smoothstep(0.32, 0.70, uv.y);
-			float stripe = smoothstep(0.42, 0.78, wave) * top_mask;
-			col = mix(col, pattern_primary.rgb, stripe * 0.72);
+			if (pose_kind == 1) {
+				// Upright sitting tabby: wrap mackerel stripes around left & right flanks framing the soft chest bib
+				float flank = smoothstep(0.16, 0.36, abs(uv.x - 0.50));
+				float wave = sin((uv.y * 11.0 * pattern_scale) + abs(uv.x - 0.50) * 5.0 + pattern_seed);
+				float stripe = smoothstep(0.38, 0.76, wave) * flank;
+				col = mix(col, pattern_primary.rgb, stripe * 0.68);
+			} else if (pose_kind == 2) {
+				// Supine belly_up: tabby stripes visible along lower back/flanks below soft upturned belly
+				float back_m = smoothstep(0.46, 0.84, uv.y);
+				float wave = sin((uv.x * 10.0 * pattern_scale) + sin(uv.y * 4.0) * 0.6 + pattern_seed);
+				col = mix(col, pattern_primary.rgb, smoothstep(0.42, 0.78, wave) * back_m * 0.65);
+			} else {
+				float curve = sin(uv.y * 4.2) * 0.7;
+				float wave = sin((uv.x * 10.5 * pattern_scale) + curve + pattern_seed);
+				float top_mask = 1.0 - smoothstep(0.32, 0.70, uv.y);
+				float stripe = smoothstep(0.42, 0.78, wave) * top_mask;
+				col = mix(col, pattern_primary.rgb, stripe * 0.72);
+			}
 		} else if (part_kind == 1) {
 			float fh = (1.0 - smoothstep(0.24, 0.48, uv.y)) * smoothstep(0.12, 0.25, uv.y) * (1.0 - smoothstep(0.10, 0.28, abs(uv.x - 0.5)));
 			float m_wave = smoothstep(0.32, 0.72, cos((uv.x - 0.5) * 38.0 * pattern_scale));
@@ -76,9 +100,19 @@ void fragment() {
 		col = mix(col, pattern_primary.rgb, m1 * 0.94);
 		col = mix(col, pattern_secondary.rgb, m2 * 0.94);
 	} else if (pattern_type == 3) {
-		// Tuxedo coat & crisp mask
+		// Tuxedo coat & crisp V-bib / dorsal cape aligned to posture!
 		if (part_kind == 0) {
-			float cape = 1.0 - smoothstep(0.44, 0.60, uv.y);
+			float cape = 0.0;
+			if (pose_kind == 1) {
+				// Upright sit: tailored dark jacket on shoulders & flanks with crisp white V-chest bib!
+				float v_bib = 1.0 - smoothstep(0.14, 0.28, abs(uv.x - 0.50) + uv.y * 0.14);
+				cape = 1.0 - v_bib;
+			} else if (pose_kind == 2) {
+				// Supine: dark back on bottom, snowy white belly facing up!
+				cape = smoothstep(0.42, 0.62, uv.y);
+			} else {
+				cape = 1.0 - smoothstep(0.44, 0.60, uv.y);
+			}
 			col = mix(col, pattern_primary.rgb, cape * 0.96);
 		} else if (part_kind == 1) {
 			float mask = 1.0 - smoothstep(0.48, 0.59, uv.y - abs(uv.x - 0.5) * 0.52);
@@ -92,7 +126,7 @@ void fragment() {
 			float ear_top = 1.0 - smoothstep(0.05, 0.34, uv.y);
 			col = mix(col, pattern_primary.rgb, max(point_m * 0.88, ear_top * 0.75));
 		} else if (part_kind == 0) {
-			float back_shade = 1.0 - smoothstep(0.05, 0.52, uv.y);
+			float back_shade = (pose_kind == 2) ? smoothstep(0.48, 0.95, uv.y) : (1.0 - smoothstep(0.05, 0.52, uv.y));
 			col = mix(col, pattern_secondary.rgb, back_shade * 0.28);
 		}
 	} else if (pattern_type == 5) {

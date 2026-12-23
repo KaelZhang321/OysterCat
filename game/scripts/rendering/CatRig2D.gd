@@ -106,7 +106,10 @@ var _torso_outline: Line2D
 var _torso_poly: Polygon2D
 var _torso_art_node: Node2D
 var _near_limbs_node: Node2D
+var _neck_bridge_node: Node2D
 var _head_pivot: Node2D
+var _torso_base_poly: PackedVector2Array = PackedVector2Array()
+var _torso_base_uv: PackedVector2Array = PackedVector2Array()
 var _head_outline: Line2D
 var _head_poly: Polygon2D
 var _head_art_node: Node2D
@@ -187,7 +190,7 @@ func _build_rig() -> void:
 
 	_torso_outline = Line2D.new()
 	_torso_outline.closed = true
-	_torso_outline.width = 1.6
+	_torso_outline.width = 1.45
 	_torso_outline.joint_mode = Line2D.LINE_JOINT_ROUND
 	_torso_outline.antialiased = true
 	_body_pivot.add_child(_torso_outline)
@@ -197,6 +200,11 @@ func _build_rig() -> void:
 	_torso_poly.antialiased = true
 	_body_pivot.add_child(_torso_poly)
 
+	# Seamless organic fur Neck Bridge fusing torso shoulders/chest directly into skull/throat (ZERO shadow-puppet gap!)
+	_neck_bridge_node = _DrawProxy.new(Callable(self, "_draw_neck_bridge"))
+	_body_pivot.add_child(_neck_bridge_node)
+
+	# Drawn ABOVE neck bridge and synced to _torso_poly.scale/rotation so Cyber Egyptian golden collar wraps over neck seamlessly!
 	_torso_art_node = _DrawProxy.new(Callable(self, "_draw_torso_art"))
 	_body_pivot.add_child(_torso_art_node)
 
@@ -204,13 +212,16 @@ func _build_rig() -> void:
 	_body_pivot.add_child(_near_limbs_node)
 
 	_head_pivot = Node2D.new()
-	_head_pivot.position = Vector2(8, -58)
+	_head_pivot.position = Vector2(4, -57)
 	_body_pivot.add_child(_head_pivot)
 
 	_head_outline = Line2D.new()
-	_head_outline.closed = true
-	_head_outline.width = 1.6
+	# Open chin-neck contour (frames ears/crown/cheeks crisply while letting throat fur flow unbroken into neck!)
+	_head_outline.closed = false
+	_head_outline.width = 1.45
 	_head_outline.joint_mode = Line2D.LINE_JOINT_ROUND
+	_head_outline.begin_cap_mode = Line2D.LINE_CAP_ROUND
+	_head_outline.end_cap_mode = Line2D.LINE_CAP_ROUND
 	_head_outline.antialiased = true
 	_head_pivot.add_child(_head_outline)
 
@@ -269,12 +280,13 @@ func apply_skin(skin: Dictionary) -> void:
 		mat.set_shader_parameter("pattern_scale", float(coat.get("pattern_scale", 1.0)))
 		mat.set_shader_parameter("pattern_seed", float(coat.get("pattern_seed", 1.0)))
 
-	_torso_outline.default_color = c_out
-	_head_outline.default_color = c_out
-	_tail_outline.default_color = c_out
 	var is_cyber_skin := str(skin.get("art_overlay", "")) == "cyber_egyptian"
-	_torso_outline.width = 1.1 if is_cyber_skin else 2.2
-	_head_outline.width = 1.1 if is_cyber_skin else 2.2
+	var soft_out := c_out if is_cyber_skin else c_base.darkened(0.46).lerp(c_out, 0.50)
+	_torso_outline.default_color = soft_out
+	_head_outline.default_color = soft_out
+	_tail_outline.default_color = soft_out
+	_torso_outline.width = 0.95 if is_cyber_skin else 1.50
+	_head_outline.width = 0.95 if is_cyber_skin else 1.50
 	var pat_name := str(coat.get("pattern_type", "solid"))
 	_tail_fill.default_color = c_pri if pat_name == "siamese" else c_base
 
@@ -300,7 +312,7 @@ func apply_skin(skin: Dictionary) -> void:
 	appearance_config = CatAppearanceConfig.from_body_profile(_body_profile, skin_dict)
 	_rebuild_head_mesh()
 	_rebuild_torso_mesh(_torso_pose_for(visual_pose))
-	for dn in [_shadow_node, _back_acc_node, _tail_art_node, _far_limbs_node, _torso_art_node, _near_limbs_node, _head_art_node, _face_node, _prop_fg_node, _desk_node, _overlay_node]:
+	for dn in [_shadow_node, _back_acc_node, _tail_art_node, _far_limbs_node, _torso_art_node, _near_limbs_node, _neck_bridge_node, _head_art_node, _face_node, _prop_fg_node, _desk_node, _overlay_node]:
 		if dn != null:
 			dn.queue_redraw()
 
@@ -391,7 +403,21 @@ func _rebuild_head_mesh() -> void:
 	var smooth := _catmull_rom_closed(pts, 4)
 	_head_poly.polygon = smooth
 	_head_poly.uv = _compute_bounds_uv(smooth)
-	_head_outline.points = smooth
+	# Build open head contour (left cheek -> left ear -> crown -> right ear -> right cheek), leaving lower throat seam soft & unbroken!
+	var open_pts := PackedVector2Array()
+	var n_sm := smooth.size()
+	var split_idx := 0
+	for i in range(n_sm):
+		if smooth[i].y > smooth[split_idx].y:
+			split_idx = i
+	for step_k in range(n_sm):
+		var idx := (split_idx + step_k) % n_sm
+		var pt := smooth[idx]
+		# Omit the central chin-neck overlap arc so head & neck fur merge organically without a sticker cutout line!
+		if pt.y > 14.2 * hs and absf(pt.x) < 12.2 * cw:
+			continue
+		open_pts.append(pt)
+	_head_outline.points = open_pts
 
 func _torso_pose_for(vpose: String) -> String:
 	var life_tp := _pose_ctrl.resolve_torso_pose(vpose, _pose_elapsed, float(cat_snapshot.get("state_timer", 5.0)))
@@ -571,9 +597,13 @@ func _rebuild_torso_mesh(tp: String) -> void:
 
 	var smooth := _catmull_rom_closed(pts, 3)
 	var morphed := _transition_ctrl.set_target_polygon(smooth, tp, _torso_poly.polygon.is_empty())
+	_torso_base_poly = morphed
+	_torso_base_uv = _compute_bounds_uv(morphed)
 	_torso_poly.polygon = morphed
-	_torso_poly.uv = _compute_bounds_uv(morphed)
+	_torso_poly.uv = _torso_base_uv
 	_torso_outline.points = morphed
+	var pkind := 1 if tp in ["sit", "typing", "upright_scratch", "picked_up"] else (2 if tp == "belly_up" else 0)
+	_mat_torso.set_shader_parameter("pose_kind", pkind)
 
 func trigger_squash_impulse(impulse: Vector2) -> void:
 	_squash_vel += impulse
@@ -652,8 +682,10 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	_limb_blender.step(dt)
 	if _transition_ctrl.is_transitioning():
 		var m_poly := _transition_ctrl.step(dt)
+		_torso_base_poly = m_poly
+		_torso_base_uv = _compute_bounds_uv(m_poly)
 		_torso_poly.polygon = m_poly
-		_torso_poly.uv = _compute_bounds_uv(m_poly)
+		_torso_poly.uv = _torso_base_uv
 		_torso_outline.points = m_poly
 
 	var phys_vx := float(cat.get("vx", 0.0))
@@ -781,6 +813,8 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		_body_pivot.scale = Vector2(lifecycle_scale * _squash.x, lifecycle_scale * _squash.y)
 		_torso_poly.scale = Vector2(1.06, 0.96 + breath)
 		_torso_outline.scale = _torso_poly.scale
+		_torso_art_node.scale = _torso_poly.scale
+		_torso_art_node.rotation = 0.0
 		var look_x := clampf((cursor_local.x - position.x) * 0.016, -6.0, 6.0)
 		_head_pivot.position = Vector2(look_x, -60.0 + sin(_time * 2.4) * 1.2)
 		_head_pivot.rotation = look_x * 0.024
@@ -793,6 +827,7 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		_body_pivot.rotation = lerpf(_body_pivot.rotation, body_rot, clampf(dt * 14.0, 0.0, 1.0))
 		_body_pivot.scale = Vector2(_facing_scale * lifecycle_scale * _squash.x, lifecycle_scale * _squash.y)
 		_update_head_and_torso_pose(dt, breath, is_gallop, cursor_local)
+		_apply_live_spine_wave(breath, is_walking and not is_airborne, is_gallop)
 		if _tail_fill.visible:
 			_update_spring_tail(dt)
 
@@ -853,6 +888,8 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 	_far_limbs_node.queue_redraw()
 	_torso_art_node.queue_redraw()
 	_near_limbs_node.queue_redraw()
+	if _neck_bridge_node != null:
+		_neck_bridge_node.queue_redraw()
 	_head_art_node.queue_redraw()
 	_face_node.queue_redraw()
 	if _prop_fg_node != null:
@@ -876,9 +913,9 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 	var nlen: float = float(_body_profile.get("neck_len", 1.0))
 	var llen: float = float(_body_profile.get("leg_len", 1.0))
 	var leg_lift := (llen - 1.0) * 14.0
-	var target_t_scale := Vector2(1.0 + breath * 0.7, 1.0 - breath * 0.4)
+	var target_t_scale := Vector2(1.0 + breath * 0.45, 1.0 - breath * 0.25)
 	var target_t_rot := 0.0
-	var target_h_pos := Vector2(3.5, -61.5 - (nlen - 1.0) * 12.0)
+	var target_h_pos := Vector2(2.5, -57.5 - (nlen - 1.0) * 10.0)
 	var target_h_rot := 0.0
 
 	if bool(_pose_frame.get("handled", false)):
@@ -979,19 +1016,19 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 				target_t_scale = Vector2(1.0 + breath, 1.0 - breath * 0.5)
 				target_h_pos = Vector2(18.0, -37.0)
 			"walk", "celebrate_catch":
-				# Unified single gait phase shared by all 4 legs AND body spine/head motion (Audit A-02 fix!)
+				# Unified single gait phase + organically nested skull on proud feline neck + predator head stabilization!
 				var w_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
-				target_t_scale = Vector2(1.0 + cos(w_ang) * 0.015 * _walk_blend, 1.0 - cos(w_ang) * 0.011 * _walk_blend)
-				target_t_rot = sin(w_ang) * 0.024 * _walk_blend
-				target_h_pos = Vector2(30.5 * tlen, -55.5 - leg_lift - (nlen - 1.0) * 6.5 + absf(sin(w_ang)) * 0.35 * _walk_blend)
-				target_h_rot = -0.05 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.78)
+				target_t_scale = Vector2(1.0 + cos(w_ang) * 0.011 * _walk_blend, 1.0 - cos(w_ang) * 0.008 * _walk_blend)
+				target_t_rot = sin(w_ang) * 0.016 * _walk_blend
+				target_h_pos = Vector2(28.5 * tlen, -51.0 - leg_lift - (nlen - 1.0) * 5.5 + absf(sin(w_ang)) * 0.25 * _walk_blend)
+				target_h_rot = -0.04 if visual_pose == "celebrate_catch" else (-target_t_rot * 0.85)
 			"run", "zoomies", "chase_mouse":
 				var r_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU
 				var stretch_f := sin(r_ang) * _walk_blend
-				target_t_scale = Vector2(1.0 + stretch_f * 0.072, 1.0 - stretch_f * 0.052)
-				target_t_rot = cos(r_ang) * 0.068 * _walk_blend
-				target_h_pos = Vector2(32.5 * tlen, -54.0 - leg_lift - (nlen - 1.0) * 5.0 + cos(r_ang) * 0.8 * _walk_blend)
-				target_h_rot = -0.04 - target_t_rot * 0.48
+				target_t_scale = Vector2(1.0 + stretch_f * 0.056, 1.0 - stretch_f * 0.040)
+				target_t_rot = cos(r_ang) * 0.052 * _walk_blend
+				target_h_pos = Vector2(30.5 * tlen, -49.5 - leg_lift - (nlen - 1.0) * 4.5 + cos(r_ang) * 0.55 * _walk_blend)
+				target_h_rot = -0.03 - target_t_rot * 0.55
 			"falling":
 				target_t_scale = Vector2(1.08, 0.92)
 				target_t_rot = -0.06
@@ -1057,8 +1094,10 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 	var k := clampf(dt * (16.0 if is_gallop else 12.0), 0.0, 1.0)
 	_torso_poly.scale = _torso_poly.scale.lerp(target_t_scale, k)
 	_torso_outline.scale = _torso_poly.scale
+	_torso_art_node.scale = _torso_poly.scale
 	_torso_poly.rotation = lerpf(_torso_poly.rotation, target_t_rot, k)
 	_torso_outline.rotation = _torso_poly.rotation
+	_torso_art_node.rotation = _torso_poly.rotation
 	_head_pivot.position = _head_pivot.position.lerp(target_h_pos, k)
 	_head_rot = lerpf(_head_rot, target_h_rot, k)
 	_head_pivot.rotation = _head_rot
@@ -1175,9 +1214,118 @@ func _draw_digitigrade_leg(
 	outline: Color,
 	paw_curl: float = 0.0,
 	seamless_top: bool = true,
-	slope_angle: float = 0.0
+	slope_angle: float = 0.0,
+	is_far: bool = false
 ) -> void:
-	CatLayerRenderer.draw_digitigrade_leg(canvas, pts, widths, fill_color, sock_color, outline, str(skin_dict.get("art_overlay", "")) == "cyber_egyptian", paw_curl, seamless_top, slope_angle)
+	CatLayerRenderer.draw_digitigrade_leg(canvas, pts, widths, fill_color, sock_color, outline, str(skin_dict.get("art_overlay", "")) == "cyber_egyptian", paw_curl, seamless_top, slope_angle, skin_dict.get("coat", {}), is_far)
+
+## Real-Time Organic Spine Wave & Ribcage Breathing Mesh Deformation (eliminates rigid shadow-puppet torso!)
+## Keeps _torso_poly.uv pinned strictly to rest _torso_base_uv so coat markings NEVER swim or stretch!
+func _apply_live_spine_wave(breath: float, is_walking: bool, is_gallop: bool) -> void:
+	var n := _torso_base_poly.size()
+	if n < 6:
+		return
+	var min_x := INF
+	var max_x := -INF
+	var min_y := INF
+	var max_y := -INF
+	for pt in _torso_base_poly:
+		min_x = minf(min_x, pt.x)
+		max_x = maxf(max_x, pt.x)
+		min_y = minf(min_y, pt.y)
+		max_y = maxf(max_y, pt.y)
+	var span_x := maxf(1.0, max_x - min_x)
+	var span_y := maxf(1.0, max_y - min_y)
+	var g_ang := _gait_ctrl.get_gait_phase(_body_profile) * TAU if is_walking else 0.0
+	var wb := _walk_blend if is_walking else 0.0
+	var gal_m := 1.0 if is_gallop else 0.0
+
+	var deformed := PackedVector2Array()
+	deformed.resize(n)
+	for i in range(n):
+		var p := _torso_base_poly[i]
+		var sx := (p.x - min_x) / span_x # 0 = rump .. 1 = chest/neck
+		var sy := (p.y - min_y) / span_y # 0 = dorsal spine .. 1 = belly underside
+		var dy := 0.0
+		var dx := 0.0
+		# Soft organic ribcage/belly breathing swell (concentrated on mid-torso underside, never a stiff balloon!)
+		var mid_bell := sin(sx * PI)
+		dy += breath * 26.0 * mid_bell * (sy - 0.35)
+		if wb > 0.02:
+			# Living spine wave: subtle shoulder/croup alternation during walk, supple arch/extend during gallop!
+			var wave_amp := lerpf(1.35, 3.2, gal_m) * wb
+			var spine_arch := sin(g_ang - sx * 2.1) * wave_amp * mid_bell
+			var flex_x := sin(g_ang) * lerpf(0.6, 2.8, gal_m) * wb * (sx - 0.5)
+			dy += spine_arch
+			dx += flex_x
+		deformed[i] = Vector2(p.x + dx, p.y + dy)
+	_torso_poly.polygon = deformed
+	_torso_outline.points = deformed
+
+## Renders seamless curved organic fur Neck Bridge connecting live torso shoulders directly into _head_pivot!
+func _draw_neck_bridge(canvas: Node2D) -> void:
+	var tp := _torso_pose_for(visual_pose)
+	if tp in ["box", "typing"]:
+		return
+	var tlen: float = float(_body_profile.get("torso_len", 1.0))
+	var llen: float = float(_body_profile.get("leg_len", 1.0))
+	var lift := (llen - 1.0) * 14.0
+	var is_upright := tp in ["sit", "upright_scratch", "picked_up", "climb_vertical"]
+	var torso_anchor := Vector2(1.5, -46.0)
+	var nw_torso := 13.0
+	var nw_head := 11.2
+	match tp:
+		"walk":
+			torso_anchor = Vector2(21.5 * tlen, -43.5 - lift)
+			nw_torso = 12.6
+			nw_head = 10.6
+		"stretch":
+			torso_anchor = Vector2(16.0 * tlen, -24.0)
+			nw_torso = 11.5
+			nw_head = 10.2
+		"eat_lean", "stalk":
+			torso_anchor = Vector2(18.0 * tlen, -25.0)
+			nw_torso = 11.2
+			nw_head = 10.0
+		"sun_sprawl", "belly_up":
+			torso_anchor = Vector2(16.5 * tlen, -16.5)
+			nw_torso = 11.8
+			nw_head = 10.4
+		"sleep", "loaf":
+			torso_anchor = Vector2(12.0, -24.0)
+			nw_torso = 13.2
+			nw_head = 11.0
+		"scared":
+			torso_anchor = Vector2(15.0, -39.0)
+			nw_torso = 11.4
+			nw_head = 10.2
+		"climb_vertical":
+			torso_anchor = Vector2(4.0, -52.0)
+			nw_torso = 10.6
+			nw_head = 9.8
+		"chase_tail_c":
+			torso_anchor = Vector2(8.0, -35.0)
+			nw_torso = 11.5
+			nw_head = 10.2
+		_:
+			torso_anchor = Vector2(1.5, -45.0)
+			nw_torso = 13.4
+			nw_head = 11.2
+
+	# Transform torso_anchor through live _torso_poly scale & rotation so neck stays 100% locked to torso!
+	var world_anchor := Vector2(torso_anchor.x * _torso_poly.scale.x, torso_anchor.y * _torso_poly.scale.y).rotated(_torso_poly.rotation)
+	CatLayerRenderer.draw_organic_neck_bridge(
+		canvas,
+		world_anchor,
+		_head_pivot.position,
+		_head_pivot.rotation,
+		nw_torso,
+		nw_head,
+		skin_dict.get("coat", {}),
+		_warm_outline_color(),
+		str(skin_dict.get("art_overlay", "")) == "cyber_egyptian",
+		is_upright
+	)
 
 # --- Graceful Anatomically Balanced Feline Gait Evaluator (ZERO jagged crab-kinks!) ---
 ## Returns [foot_offset_x, foot_lift_y, joint_bend_x] for a single leg at phase in [0..TAU].
@@ -1260,8 +1408,8 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 				var su_lf: float = float(ev_lf["swing_u"])
 				var curl_lf := sin(clampf(su_lf / 0.78, 0.0, 1.0) * PI) if su_lf >= 0.0 else float(ev_lf.get("toe_off_roll", 0.0)) * 0.35
 				var roll_lh := float(ev_lh.get("toe_off_roll", 0.0)) * 0.45
-				_draw_digitigrade_leg(canvas, pts_lh, [6.4, 5.0, 3.5, 3.1], base, sock, out, roll_lh, false)
-				_draw_digitigrade_leg(canvas, pts_lf, [5.4, 4.2, 3.3, 3.0], base, sock, out, curl_lf, false)
+				_draw_digitigrade_leg(canvas, pts_lh, [6.4, 5.0, 3.5, 3.1], base, sock, out, roll_lh, false, 0.0, true)
+				_draw_digitigrade_leg(canvas, pts_lf, [5.4, 4.2, 3.3, 3.0], base, sock, out, curl_lf, false, 0.0, true)
 		"sun_sprawl":
 			var b0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-24, -10), Vector2(-34, -8), Vector2(-43, -5)))
 			var b1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(18, -10), Vector2(27, -7), Vector2(34, -5)))
@@ -1302,14 +1450,14 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 			_draw_feline_leg(canvas, Vector2(-20, -19), Vector2(-23, -11), Vector2(-20, -6), 6.2, 3.9, base, sock, out, false, false)
 			_draw_feline_leg(canvas, Vector2(18, -19), Vector2(20, -11), Vector2(20, -6), 5.5, 3.8, base, sock, out, false, false)
 		"sit":
-			# Sleek Bastet-style separated far hind paw AND far front leg smoothly blended + turnaround footwork lifts!
+			# Harmonized Bastet-style seated far hind paw & tucked far front leg aligned cleanly under chest!
 			var sw_f: float = float(_body_profile.get("sit_slender", 1.0))
 			var hl_t := float(_turn_frame.get("hind_step_lift", 0.0))
 			var fl_t := float(_turn_frame.get("front_step_lift", 0.0))
-			var s0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-16.0 * sw_f, -14.0), Vector2(-20.0 * sw_f, -9.0 - hl_t * 0.4), Vector2(-19.0 * sw_f, -6.0 - hl_t)))
-			var s1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(15.5 * sw_f, -27.0), Vector2(17.5 * sw_f, -15.0 - fl_t * 0.4), Vector2(17.5 * sw_f, -6.0 - fl_t)))
-			_draw_digitigrade_leg(canvas, s0, [5.4, 4.6, 4.0, 3.6], base, sock, out, 0.0, false)
-			_draw_digitigrade_leg(canvas, s1, [5.4, 4.6, 4.0, 3.6], base, sock, out, 0.0, false)
+			var s0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-15.0 * sw_f, -14.0), Vector2(-18.5 * sw_f, -9.0 - hl_t * 0.4), Vector2(-17.5 * sw_f, -5.5 - hl_t)))
+			var s1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(11.5 * sw_f, -27.0), Vector2(13.0 * sw_f, -15.0 - fl_t * 0.4), Vector2(13.2 * sw_f, -5.5 - fl_t)))
+			_draw_digitigrade_leg(canvas, s0, [5.4, 4.6, 4.0, 3.6], base, sock, out, 0.0, false, 0.0, true)
+			_draw_digitigrade_leg(canvas, s1, [5.2, 4.5, 3.9, 3.5], base, sock, out, 0.0, false, 0.0, true)
 		"stretch":
 			var f_ext := float(_pose_frame.get("stretch_fore_ext", 0.8))
 			var h_ext := float(_pose_frame.get("stretch_hind_ext", 0.0))
@@ -1402,10 +1550,13 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 			_draw_feline_leg(canvas, Vector2(9, -18), Vector2(13 + dig * 0.4, -11), Vector2(16 + dig, -2), 5.8, 4.0, base, belly, out, false, true)
 
 		"sit":
-			# Curved folded near hind haunch + clearly separated near hind paw & near front leg!
-			var haunch := _ellipse_points(Vector2(-10, -13), 13.5, 10.2, 18)
-			canvas.draw_colored_polygon(haunch, base)
-			canvas.draw_arc(Vector2(-10, -13), 11.5, PI * 0.62, PI * 1.48, 12, out, 2.1, true)
+			# Coat-matched folded near hind haunch with delicate fur-blended crease (NEVER covers tuxedo/tabby coat with flat paint!)
+			var pat_sit := str(skin_dict.get("coat", {}).get("pattern_type", "solid"))
+			var haunch_col := _coat_color("pattern_primary_color", "#1E293B") if pat_sit == "tuxedo" else base
+			var haunch := _ellipse_points(Vector2(-10, -13), 13.0, 9.8, 18)
+			canvas.draw_colored_polygon(haunch, haunch_col)
+			var soft_h_out := haunch_col.darkened(0.42).lerp(out, 0.42)
+			canvas.draw_arc(Vector2(-10, -13), 11.0, PI * 0.65, PI * 1.44, 12, soft_h_out, 1.35, true)
 			var hl_n := float(_turn_frame.get("hind_step_lift", 0.0))
 			var fl_n := float(_turn_frame.get("front_step_lift", 0.0))
 			if visual_pose == "scratch_ear":
@@ -1438,8 +1589,8 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 				var kn := absf(sin(_time * 3.2)) * 5.0
 				_draw_feline_leg(canvas, Vector2(6, -28), Vector2(8, -15 - kn), Vector2(10, -3 - kn), 5.8, 4.1, base, belly, out, false, true)
 			else:
-				var sn3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(6, -28), Vector2(7, -15 - fl_n * 0.4), Vector2(7, -2 - fl_n)))
-				_draw_digitigrade_leg(canvas, sn3, [5.8, 5.0, 4.3, 3.8], base, belly, out, 0.0, true)
+				var sn3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(5.2, -28.0), Vector2(5.5, -15.0 - fl_n * 0.4), Vector2(5.2, -2.0 - fl_n)))
+				_draw_digitigrade_leg(canvas, sn3, [5.6, 4.9, 4.2, 3.7], base, belly, out, 0.0, true)
 
 		"loaf":
 			for px: float in [8.0, 20.0]:
@@ -1525,6 +1676,8 @@ func _draw_tail_art(canvas: Node2D) -> void:
 				dir = Vector2.RIGHT
 			var perp := Vector2(-dir.y, dir.x) * (_tail_fill.width * 0.48)
 			canvas.draw_line(p_cur - perp, p_cur + perp, Color(cyan.r, cyan.g, cyan.b, float(ring_cfg[1])), float(ring_cfg[2]), true)
+	else:
+		CatLayerRenderer.draw_tail_coat_patterns(canvas, _tail_pts, _tail_fill.width, coat)
 	if coat.has("tail_tip_color"):
 		var tip_col := Color(str(coat["tail_tip_color"]))
 		var p5 := _tail_pts[5]
