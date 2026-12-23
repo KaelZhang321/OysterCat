@@ -8,11 +8,16 @@ extends RefCounted
 ## - Floor/surface collision constraint (tail vertebrae never clip below Dock floor on ground poses!)
 
 var points: PackedVector2Array = PackedVector2Array()
+var _turn_impulse_x: float = 0.0
 
 func _init() -> void:
 	points.resize(7)
 	for i in range(7):
 		points[i] = Vector2(-24.0 - i * 5.2, -24.0 - i * 3.8)
+
+## Triggers physical delayed whip-follow inertia across the 6-segment tail when the cat pivots facing!
+func trigger_turn_impulse(new_facing_sign: float) -> void:
+	_turn_impulse_x = clampf(-new_facing_sign * 14.0, -16.0, 16.0)
 
 func step(
 	dt: float,
@@ -58,7 +63,8 @@ func step(
 	var is_tucked := (tail_mode == "tucked")
 	var wag_freq := 7.2 if scared else (5.8 if is_lashing else (4.2 if visual_pose == "chase_tail" else (5.0 if is_hunting else 1.55)))
 	var wag_amp := 7.5 if scared else (7.8 if is_lashing else (9.0 if visual_pose == "chase_tail" else (2.4 if visual_pose == "sun_sprawl" else 3.4)))
-	var inertia_x := clampf(-vel_x * 0.032 * signf(facing_scale), -10.0, 10.0)
+	_turn_impulse_x *= exp(-dt * 5.8)
+	var inertia_x := clampf(-vel_x * 0.032 * signf(facing_scale) + _turn_impulse_x, -16.0, 16.0)
 
 	var target_chain := PackedVector2Array()
 	target_chain.resize(7)

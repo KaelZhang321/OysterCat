@@ -1233,6 +1233,64 @@ func _test_scene_and_shader_load() -> void:
 		var pk_sit: int = int(rig._mat_torso.get_shader_parameter("pose_kind"))
 		_assert(pk_walk == 0 and pk_sit == 1 and uv_pinned and art_locked, "Organic Realism: coat shader aligns pose_kind, pins UVs during spine wave, and locks torso overlay art")
 
+		# Verify Merged fix/cat-motion-p0 & Motion Polish: Touchdown Continuity, Pre-Midpoint Reversal, Tail Whip & Ballistic Jump Arc
+		# 1) CatFootPlacement Swing -> Stance touchdown anchors cleanly to landed paw (zero vel_lead backward snap)
+		var fp_td := CatFootPlacement.new()
+		var hip_td := Vector2(18.0, -33.0)
+		var ev_sw := fp_td.evaluate_locked_foot(3, {"pos": Vector2(28.0, -2.0), "is_stance": false, "swing_u": 0.96}, hip_td, 300.0, 1.0, 1.0, 140.0, 1.0, 22.0)
+		var sw_wx := float(ev_sw["world_x"])
+		var ev_st := fp_td.evaluate_locked_foot(3, {"pos": Vector2(27.5, -2.0), "is_stance": true, "swing_u": -1.0}, hip_td, 302.0, 1.0, 1.0, 140.0, 1.0, 22.0)
+		var td_jump := absf(float(ev_st["world_x"]) - sw_wx)
+		_assert(td_jump < 0.05, "Merged P0 Fix: Swing->Stance touchdown anchors cleanly to landed paw with zero backward snap", "td_jump=%.3fpx" % td_jump)
+
+		# 2) CatTurnController pre-midpoint reversal unwinds smoothly without redundant flip
+		var trn_rev := CatTurnController.new()
+		trn_rev.reset(true)
+		trn_rev.step(0.05, false, 0.42)
+		trn_rev.step(0.05, false, 0.42) # u ~ 0.24 (still pre-midpoint)
+		var rev_f := trn_rev.step(0.02, true, 0.42) # reverse back to right before midpoint
+		var rev_flips := bool(rev_f["midpoint_flipped"])
+		for _ri in range(10):
+			var rf_i := trn_rev.step(0.02, true, 0.42)
+			if bool(rf_i["midpoint_flipped"]):
+				rev_flips = true
+		_assert(not rev_flips and trn_rev.switched and is_equal_approx(trn_rev.visual_facing_sign, 1.0), "Merged P0 Fix: CatTurnController unwinds pre-midpoint direction reversal smoothly without redundant flip")
+
+		# 3) CatTailController.trigger_turn_impulse drives genuine delayed whip-follow tail inertia
+		var tail_a := CatTailController.new()
+		var tail_b := CatTailController.new()
+		var sk_t := SkinSpec.built_in_skins()[0]
+		var bp_t := SkinSpec.resolve_body_profile(sk_t, 5.0)
+		var aff_t := {"tail_mode": "neutral", "piloerection": 0.0}
+		tail_a.step(0.05, 0.0, "walk", "walk", sk_t, bp_t, aff_t, 0.0, 1.0, {})
+		tail_b.step(0.05, 0.0, "walk", "walk", sk_t, bp_t, aff_t, 0.0, 1.0, {})
+		tail_b.trigger_turn_impulse(-1.0)
+		var out_a := tail_a.step(0.08, 0.08, "walk", "walk", sk_t, bp_t, aff_t, 0.0, -1.0, {})
+		var out_b := tail_b.step(0.08, 0.08, "walk", "walk", sk_t, bp_t, aff_t, 0.0, -1.0, {})
+		var whip_dx := absf((out_b["points"][6] as Vector2).x - (out_a["points"][6] as Vector2).x)
+		_assert(whip_dx > 0.35, "Motion Polish: CatTailController.trigger_turn_impulse drives physical turnaround whip-follow inertia", "whip_dx=%.2fpx" % whip_dx)
+
+		# 4) Dynamic ballistic jump posture (takeoff vs landing) & blended crouched poses render cleanly
+		org_cat["state"] = "falling"
+		org_cat["y"] = 80.0
+		org_cat["vy"] = 260.0
+		inst._process(0.05)
+		var takeoff_rot := rig._torso_poly.rotation
+		var takeoff_hrot := rig._head_pivot.rotation
+		org_cat["vy"] = -260.0
+		for _ji in range(6):
+			inst._process(0.05)
+		var landing_hrot := rig._head_pivot.rotation
+		var crouch_ok := true
+		for cp in ["eat", "stalk_mouse", "scared_hide", "use_litter"]:
+			org_cat["state"] = cp
+			org_cat["y"] = 0.0
+			org_cat["vy"] = 0.0
+			inst._process(0.05)
+			if rig._torso_poly.polygon.size() < 12:
+				crouch_ok = false
+		_assert(landing_hrot > takeoff_hrot + 0.08 and takeoff_rot < 0.0 and crouch_ok, "Motion Polish: ballistic jump transitions takeoff->landing posture & crouched poses blend coat-patterned 4-pt limbs cleanly", "takeoff_hr=%.2f land_hr=%.2f" % [takeoff_hrot, landing_hrot])
+
 		inst._dashboard.open_centered(Vector2(1440, 820))
 		inst._dashboard._process(0.016)
 		inst._dashboard.close_panel()

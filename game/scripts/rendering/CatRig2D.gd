@@ -731,8 +731,7 @@ func sync_from_model(cat: Dictionary, floor_y: float, dt: float, cursor_local: V
 		if _skeleton_rig != null:
 			CatIKController.sync_skeleton_two_bone_ik_flip(_skeleton_rig.skeleton, _visual_facing_sign < 0.0)
 		trigger_squash_impulse(Vector2(1.05, -0.85))
-		for ti in range(1, _tail_vels.size()):
-			_tail_vels[ti].x += 105.0 * (float(ti) / 6.0)
+		_tail_ctrl.trigger_turn_impulse(_visual_facing_sign)
 
 	# Delegate locomotion timing to unified CatGaitController + keep legacy mirror fields synced
 	var is_gallop := visual_pose in ["run", "zoomies", "chase_mouse"]
@@ -1030,10 +1029,12 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 				target_h_pos = Vector2(30.5 * tlen, -49.5 - leg_lift - (nlen - 1.0) * 4.5 + cos(r_ang) * 0.55 * _walk_blend)
 				target_h_rot = -0.03 - target_t_rot * 0.55
 			"falling":
-				target_t_scale = Vector2(1.08, 0.92)
-				target_t_rot = -0.06
-				target_h_pos = Vector2(30.5 * tlen, -55.0 - leg_lift)
-				target_h_rot = 0.20
+				var j_vy := float(cat_snapshot.get("vy", 0.0))
+				var j_t := clampf(j_vy / 260.0, -1.0, 1.0)
+				target_t_scale = Vector2(1.06 + maxf(0.0, j_t) * 0.06, 0.94 - maxf(0.0, j_t) * 0.05)
+				target_t_rot = -0.05 - j_t * 0.06
+				target_h_pos = Vector2(30.5 * tlen + j_t * 2.0, -55.0 - leg_lift - j_t * 2.5)
+				target_h_rot = lerpf(0.24, -0.06, (j_t + 1.0) * 0.5)
 			"scratch_post":
 				var rake := sin(_time * 7.2)
 				target_t_scale = Vector2(0.96, 1.05 + rake * 0.025)
@@ -1090,6 +1091,9 @@ func _update_head_and_torso_pose(dt: float, breath: float, is_gallop: bool, curs
 				var to_c := cursor_local - position
 				if to_c.length() < 260.0:
 					target_h_rot = clampf(to_c.y * 0.0005, -0.14, 0.14)
+
+	# Subtle 3/4 turnaround chest/head parallax shift so pivot feels volumetric rather than flat!
+	target_h_pos.x += float(_turn_frame.get("chest_yaw_offset", 0.0)) * 0.55
 
 	var k := clampf(dt * (16.0 if is_gallop else 12.0), 0.0, 1.0)
 	_torso_poly.scale = _torso_poly.scale.lerp(target_t_scale, k)
@@ -1395,10 +1399,19 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 	match tp:
 		"walk":
 			if visual_pose == "falling":
+				var j_t := clampf(float(cat_snapshot.get("vy", 0.0)) / 260.0, -1.0, 1.0)
+				var up_t := maxf(0.0, j_t)
+				var dn_t := maxf(0.0, -j_t)
 				var fh0 := _hip_pos_for(0)
 				var ff1 := _hip_pos_for(1)
-				_draw_feline_leg(canvas, fh0, fh0 + Vector2(-2, 16), fh0 + Vector2(0, 32), 6.2, 3.8, base, sock, out, true, false)
-				_draw_feline_leg(canvas, ff1, ff1 + Vector2(2, 16), ff1 + Vector2(4, 32), 5.6, 3.7, base, sock, out, true, false)
+				var f0_tgt := fh0 + Vector2(-4.0 - up_t * 13.0 + dn_t * 4.0, 27.0 + up_t * 4.5 + dn_t * 2.5)
+				var f1_tgt := ff1 + Vector2(3.5 + up_t * 9.0 + dn_t * 8.5, 22.0 - up_t * 5.5 + dn_t * 9.5)
+				var fc0 := _limb_blender.blend_chain(0, CatGaitController.solve_hind_3seg_bio(fh0, f0_tgt, 0.0, 0.55, true, appearance_config))
+				var fc1 := _limb_blender.blend_chain(1, CatGaitController.solve_front_3seg_bio(ff1, f1_tgt, 0.0, 0.45, true, appearance_config))
+				_debug_leg_chains[0] = fc0
+				_debug_leg_chains[1] = fc1
+				_draw_digitigrade_leg(canvas, fc0, [6.2, 4.9, 3.5, 3.1], base, sock, out, 0.35, false, 0.0, true)
+				_draw_digitigrade_leg(canvas, fc1, [5.4, 4.2, 3.3, 3.0], base, sock, out, 0.55 * up_t, false, 0.0, true)
 			else:
 				# Sprint 1 Fixed-Bone-Length 3-Segment Far Limbs (pre-solved once in _sync_live_ik_and_skeleton!)
 				var ev_lh := _eval_hildebrand_foot(0)
@@ -1443,12 +1456,16 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 			_draw_feline_leg(canvas, Vector2(-14, -18), Vector2(-18, -10), Vector2(-15, -6), 6.6, 4.0, base, sock, out, false, false)
 			_draw_feline_leg(canvas, Vector2(11, -48), Vector2(23, -52 + rake * 0.5), Vector2(31, -58 + rake), 5.4, 4.0, base, sock, out, true, false)
 		"eat_lean":
-			# Tucked crouched far legs bracing neatly behind the food bowl!
-			_draw_feline_leg(canvas, Vector2(-22, -18), Vector2(-26, -10), Vector2(-20, -6), 6.2, 3.8, base, sock, out, false, false)
-			_draw_feline_leg(canvas, Vector2(17, -18), Vector2(20, -10), Vector2(21, -6), 5.4, 3.7, base, sock, out, false, false)
+			# Smoothly blended coat-patterned far legs bracing neatly behind the food bowl!
+			var e0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-22, -18), Vector2(-26, -10), Vector2(-20, -6)))
+			var e1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(17, -18), Vector2(20, -10), Vector2(21, -6)))
+			_draw_digitigrade_leg(canvas, e0, [6.0, 4.9, 3.9, 3.4], base, sock, out, 0.0, false, 0.0, true)
+			_draw_digitigrade_leg(canvas, e1, [5.2, 4.4, 3.7, 3.3], base, sock, out, 0.0, false, 0.0, true)
 		"litter_crouch":
-			_draw_feline_leg(canvas, Vector2(-20, -19), Vector2(-23, -11), Vector2(-20, -6), 6.2, 3.9, base, sock, out, false, false)
-			_draw_feline_leg(canvas, Vector2(18, -19), Vector2(20, -11), Vector2(20, -6), 5.5, 3.8, base, sock, out, false, false)
+			var l0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-20, -19), Vector2(-23, -11), Vector2(-20, -6)))
+			var l1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(18, -19), Vector2(20, -11), Vector2(20, -6)))
+			_draw_digitigrade_leg(canvas, l0, [6.0, 4.9, 4.0, 3.5], base, sock, out, 0.0, false, 0.0, true)
+			_draw_digitigrade_leg(canvas, l1, [5.3, 4.5, 3.8, 3.4], base, sock, out, 0.0, false, 0.0, true)
 		"sit":
 			# Harmonized Bastet-style seated far hind paw & tucked far front leg aligned cleanly under chest!
 			var sw_f: float = float(_body_profile.get("sit_slender", 1.0))
@@ -1466,11 +1483,15 @@ func _draw_far_limbs(canvas: Node2D) -> void:
 			_draw_digitigrade_leg(canvas, st0, [6.2, 5.2, 4.2, 3.7], base, sock, out, 0.0, false)
 			_draw_digitigrade_leg(canvas, st1, [5.2, 4.4, 3.8, 3.5], base, sock, out, 0.0, false)
 		"stalk":
-			_draw_feline_leg(canvas, Vector2(-23, -21), Vector2(-27, -12), Vector2(-24, -6), 6.6, 3.9, base, sock, out, false, false)
-			_draw_feline_leg(canvas, Vector2(21, -19), Vector2(26, -11), Vector2(30, -6), 5.4, 3.8, base, sock, out, false, false)
+			var sk0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-23, -21), Vector2(-27, -12), Vector2(-24, -6)))
+			var sk1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(21, -19), Vector2(26, -11), Vector2(30, -6)))
+			_draw_digitigrade_leg(canvas, sk0, [6.2, 5.1, 4.0, 3.5], base, sock, out, 0.0, false, 0.0, true)
+			_draw_digitigrade_leg(canvas, sk1, [5.2, 4.4, 3.8, 3.4], base, sock, out, 0.0, false, 0.0, true)
 		"scared":
-			_draw_feline_leg(canvas, Vector2(-22, -26), Vector2(-24, -15), Vector2(-24, -7), 6.2, 3.8, base, sock, out, false, false)
-			_draw_feline_leg(canvas, Vector2(20, -26), Vector2(22, -15), Vector2(23, -7), 5.6, 3.8, base, sock, out, false, false)
+			var sc0 := _limb_blender.blend_chain(0, CatLimbBlender.promote_3pt_to_4pt(Vector2(-22, -26), Vector2(-24, -15), Vector2(-24, -7)))
+			var sc1 := _limb_blender.blend_chain(1, CatLimbBlender.promote_3pt_to_4pt(Vector2(20, -26), Vector2(22, -15), Vector2(23, -7)))
+			_draw_digitigrade_leg(canvas, sc0, [6.0, 4.9, 3.9, 3.4], base, sock, out, 0.0, false, 0.0, true)
+			_draw_digitigrade_leg(canvas, sc1, [5.4, 4.5, 3.8, 3.4], base, sock, out, 0.0, false, 0.0, true)
 		"picked_up":
 			var sw := sin(_time * 7.5) * 4.0
 			_draw_feline_leg(canvas, Vector2(-12, -4), Vector2(-15 + sw, 8), Vector2(-14 + sw * 1.3, 18), 6.0, 4.2, base, sock, out, true, false)
@@ -1485,10 +1506,19 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 	match tp:
 		"walk":
 			if visual_pose == "falling":
+				var j_t := clampf(float(cat_snapshot.get("vy", 0.0)) / 260.0, -1.0, 1.0)
+				var up_t := maxf(0.0, j_t)
+				var dn_t := maxf(0.0, -j_t)
 				var nh2 := _hip_pos_for(2)
 				var nf3 := _hip_pos_for(3)
-				_draw_feline_leg(canvas, nh2, nh2 + Vector2(-1, 16), nh2 + Vector2(1, 33), 6.6, 4.0, base, belly, out, true, true)
-				_draw_feline_leg(canvas, nf3, nf3 + Vector2(2, 16), nf3 + Vector2(4, 33), 6.0, 3.9, base, belly, out, true, true)
+				var n2_tgt := nh2 + Vector2(-3.0 - up_t * 14.0 + dn_t * 4.5, 28.0 + up_t * 5.0 + dn_t * 2.5)
+				var n3_tgt := nf3 + Vector2(4.0 + up_t * 9.5 + dn_t * 9.0, 23.0 - up_t * 5.5 + dn_t * 10.0)
+				var nc2 := _limb_blender.blend_chain(2, CatGaitController.solve_hind_3seg_bio(nh2, n2_tgt, 0.0, 0.55, false, appearance_config))
+				var nc3 := _limb_blender.blend_chain(3, CatGaitController.solve_front_3seg_bio(nf3, n3_tgt, 0.0, 0.45, false, appearance_config))
+				_debug_leg_chains[2] = nc2
+				_debug_leg_chains[3] = nc3
+				_draw_digitigrade_leg(canvas, nc2, [6.6, 5.2, 3.7, 3.3], base, belly, out, 0.35, true)
+				_draw_digitigrade_leg(canvas, nc3, [5.8, 4.5, 3.5, 3.2], base, belly, out, 0.55 * up_t, true)
 			else:
 				# Sprint 1 Fixed-Bone-Length 3-Segment Near Limbs (pre-solved once in _sync_live_ik_and_skeleton!)
 				var ev_rh := _eval_hildebrand_foot(2)
@@ -1540,14 +1570,18 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 			_draw_feline_leg(canvas, Vector2(6, -48), Vector2(19, -52 + rake * 0.5), Vector2(28, -58 + rake), 5.8, 4.2, base, belly, out, true, true)
 
 		"eat_lean":
-			# Folded crouching near hind haunch + front paw braced steadily beside the dish!
-			_draw_feline_leg(canvas, Vector2(-13, -16), Vector2(-17, -8), Vector2(-9, -2), 6.8, 4.0, base, belly, out, false, true)
-			_draw_feline_leg(canvas, Vector2(9, -18), Vector2(13, -9), Vector2(15, -2), 5.8, 3.9, base, belly, out, false, true)
+			# Smoothly blended coat-patterned near hind haunch + front paw braced steadily beside the dish!
+			var e2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-13, -16), Vector2(-17, -8), Vector2(-9, -2)))
+			var e3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(9, -18), Vector2(13, -9), Vector2(15, -2)))
+			_draw_digitigrade_leg(canvas, e2, [6.6, 5.4, 4.2, 3.7], base, belly, out, 0.0, true)
+			_draw_digitigrade_leg(canvas, e3, [5.6, 4.7, 4.0, 3.6], base, belly, out, 0.0, true)
 
 		"litter_crouch":
 			var dig := sin(_time * 6.2) * 6.5
-			_draw_feline_leg(canvas, Vector2(-9, -18), Vector2(-11, -10), Vector2(-9, -2), 6.8, 4.1, base, belly, out, false, true)
-			_draw_feline_leg(canvas, Vector2(9, -18), Vector2(13 + dig * 0.4, -11), Vector2(16 + dig, -2), 5.8, 4.0, base, belly, out, false, true)
+			var l2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-9, -18), Vector2(-11, -10), Vector2(-9, -2)))
+			var l3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(9, -18), Vector2(13 + dig * 0.4, -11), Vector2(16 + dig, -2)))
+			_draw_digitigrade_leg(canvas, l2, [6.6, 5.4, 4.2, 3.7], base, belly, out, 0.0, true)
+			_draw_digitigrade_leg(canvas, l3, [5.6, 4.7, 4.0, 3.6], base, belly, out, 0.0, true)
 
 		"sit":
 			# Coat-matched folded near hind haunch with delicate fur-blended crease (NEVER covers tuxedo/tabby coat with flat paint!)
@@ -1613,12 +1647,16 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 			_draw_digitigrade_leg(canvas, st3, [5.6, 4.8, 4.1, 3.7], base, belly, out, 0.0, true)
 
 		"stalk":
-			_draw_feline_leg(canvas, Vector2(-11, -20), Vector2(-14, -10), Vector2(-10, -2), 7.2, 4.1, base, belly, out, false, true)
-			_draw_feline_leg(canvas, Vector2(10, -18), Vector2(16, -9), Vector2(20, -2), 5.8, 4.0, base, belly, out, false, true)
+			var sk2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-11, -20), Vector2(-14, -10), Vector2(-10, -2)))
+			var sk3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(10, -18), Vector2(16, -9), Vector2(20, -2)))
+			_draw_digitigrade_leg(canvas, sk2, [6.8, 5.6, 4.3, 3.8], base, belly, out, 0.0, true)
+			_draw_digitigrade_leg(canvas, sk3, [5.6, 4.8, 4.1, 3.7], base, belly, out, 0.0, true)
 
 		"scared":
-			_draw_feline_leg(canvas, Vector2(-10, -26), Vector2(-11, -14), Vector2(-11, -2), 6.8, 4.0, base, belly, out, false, true)
-			_draw_feline_leg(canvas, Vector2(10, -26), Vector2(12, -14), Vector2(13, -2), 6.0, 4.0, base, belly, out, false, true)
+			var sc2 := _limb_blender.blend_chain(2, CatLimbBlender.promote_3pt_to_4pt(Vector2(-10, -26), Vector2(-11, -14), Vector2(-11, -2)))
+			var sc3 := _limb_blender.blend_chain(3, CatLimbBlender.promote_3pt_to_4pt(Vector2(10, -26), Vector2(12, -14), Vector2(13, -2)))
+			_draw_digitigrade_leg(canvas, sc2, [6.6, 5.4, 4.2, 3.7], base, belly, out, 0.0, true)
+			_draw_digitigrade_leg(canvas, sc3, [5.8, 4.8, 4.1, 3.7], base, belly, out, 0.0, true)
 
 		"picked_up":
 			var sw := -sin(_time * 7.5) * 4.0
@@ -1635,6 +1673,15 @@ func _draw_near_limbs_and_chest(canvas: Node2D) -> void:
 				canvas.draw_polyline(p + PackedVector2Array([p[0]]), out, 2.0, true)
 				canvas.draw_line(Vector2(px - 2.0, -34.0 + peek_paw * 0.4), Vector2(px - 2.0, -31.5 + peek_paw * 0.4), out, 1.2)
 				canvas.draw_line(Vector2(px + 2.0, -34.0 + peek_paw * 0.4), Vector2(px + 2.0, -31.5 + peek_paw * 0.4), out, 1.2)
+
+	# Seamless Tail-Root Fur Blend Cap painted ABOVE _torso_outline so tail grows organically from the croup!
+	if _tail_fill.visible and _tail_pts.size() >= 2 and not tp in ["sleep", "loaf", "belly_up", "box", "typing"]:
+		var pat_tr := str(skin_dict.get("coat", {}).get("pattern_type", "solid"))
+		var root_col := _coat_color("pattern_primary_color", "#1E293B") if pat_tr == "tuxedo" else (base.lerp(_tail_fill.default_color, 0.45) if pat_tr == "siamese" else base)
+		var p0 := _tail_pts[0]
+		var p1 := _tail_pts[0].lerp(_tail_pts[1], 0.42)
+		var r_root := _tail_fill.width * 0.36
+		_draw_tapered_segment(canvas, p0 + Vector2(2.0, 0.4), p1, r_root * 1.12, r_root * 0.92, root_col, true, true)
 
 	# Subtle warm under-chin depth shadow + neck accessories
 	if tp != "sleep" and tp != "box" and tp != "belly_up":
@@ -1687,8 +1734,8 @@ func _draw_tail_art(canvas: Node2D) -> void:
 		_draw_tapered_segment(canvas, p5, p6, r5, r6, tip_col, true, true)
 
 func _draw_torso_art(canvas: Node2D) -> void:
-	# Sprint 6: Full-body dorsal piloerection fur tufts when frightened across ALL 13 breeds!
-	if visual_pose == "scared_hide" or float(_affect_state.get("piloerection", 0.0)) > 0.5:
+	# Sprint 6: Full-body dorsal piloerection fur tufts when frightened across ALL 13 breeds (never during athletic jumps!)
+	if visual_pose == "scared_hide" or (visual_pose != "falling" and float(_affect_state.get("piloerection", 0.0)) > 0.5):
 		CatLayerRenderer.draw_piloerection_tufts(canvas, _coat_color("base_color", "#F59E42"), _warm_outline_color(), _time)
 	if str(skin_dict.get("art_overlay", "")) != "cyber_egyptian":
 		return
