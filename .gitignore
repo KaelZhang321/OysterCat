@@ -1,6 +1,8 @@
-.DS_Store
-game/.godot/
+.build/
+.swiftpm/
 build/
-export/
-*.tmp
-*.log
+dist/
+.DS_Store
+*.xcuserstate
+*.xcodeproj/
+DerivedData/
